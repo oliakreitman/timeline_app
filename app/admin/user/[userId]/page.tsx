@@ -24,6 +24,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { AdminEventBuilder } from "@/components/admin-event-builder";
 
 export default function AdminUserDetail() {
   const { user, isAdmin, loading: authLoading } = useAuth();
@@ -138,12 +139,6 @@ export default function AdminUserDetail() {
       setEditEvents([...submission.events]);
     }
     setIsEditing(false);
-  };
-
-  const updateEventField = (index: number, field: string, value: any) => {
-    const newEvents = [...editEvents];
-    newEvents[index] = { ...newEvents[index], [field]: value };
-    setEditEvents(newEvents);
   };
 
   const formatDate = (dateString?: string) => {
@@ -530,133 +525,15 @@ export default function AdminUserDetail() {
               <CardHeader>
                 <CardTitle>Timeline Events ({isEditing ? editEvents.length : submission.events.length})</CardTitle>
                 <CardDescription>
-                  {isEditing ? "Edit event details below" : "Chronological list of reported incidents"}
+                  {isEditing ? "Add, edit, delete, or drag to reorder events" : "Chronological list of reported incidents"}
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {(isEditing ? editEvents : submission.events).length === 0 ? (
-                  <p className="text-gray-500 text-center py-8">No events recorded</p>
-                ) : (
-                  <div className="space-y-4">
-                    {(isEditing ? editEvents : submission.events).map((event, index) => (
-                      <div
-                        key={event.id}
-                        className="border rounded-lg p-4"
-                      >
-                        {isEditing ? (
-                          <div className="space-y-4">
-                            <div className="flex justify-between items-start">
-                              <span className="text-xs bg-gray-100 text-gray-600 px-2 py-1 rounded">
-                                Event #{index + 1}
-                              </span>
-                              <span className="text-xs text-gray-500">{event.type}</span>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              <div>
-                                <Label>Title</Label>
-                                <Input
-                                  value={event.title}
-                                  onChange={(e) => updateEventField(index, 'title', e.target.value)}
-                                />
-                              </div>
-                              <div>
-                                <Label>Date</Label>
-                                <Input
-                                  type="date"
-                                  value={formatDateForInput(event.approximateDate)}
-                                  onChange={(e) => updateEventField(index, 'approximateDate', e.target.value)}
-                                />
-                              </div>
-                            </div>
-                            <div>
-                              <Label>Description</Label>
-                              <Textarea
-                                value={event.description}
-                                onChange={(e) => updateEventField(index, 'description', e.target.value)}
-                                rows={3}
-                              />
-                            </div>
-                            {event.didComplain && (
-                              <div className="bg-blue-50 rounded p-3 space-y-2">
-                                <p className="font-medium text-blue-800 text-sm">Complaint Details</p>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                  <div>
-                                    <Label className="text-xs">Complained To</Label>
-                                    <Input
-                                      value={event.complaintTo || ''}
-                                      onChange={(e) => updateEventField(index, 'complaintTo', e.target.value)}
-                                      className="h-8 text-sm"
-                                    />
-                                  </div>
-                                  <div>
-                                    <Label className="text-xs">Complaint Date</Label>
-                                    <Input
-                                      type="date"
-                                      value={formatDateForInput(event.complaintDate)}
-                                      onChange={(e) => updateEventField(index, 'complaintDate', e.target.value)}
-                                      className="h-8 text-sm"
-                                    />
-                                  </div>
-                                </div>
-                                <div>
-                                  <Label className="text-xs">Company Response Details</Label>
-                                  <Textarea
-                                    value={event.companyResponseDetails || ''}
-                                    onChange={(e) => updateEventField(index, 'companyResponseDetails', e.target.value)}
-                                    rows={2}
-                                    className="text-sm"
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                            <div className="flex justify-between items-start mb-2">
-                              <div>
-                                <h4 className="font-medium text-gray-900">{event.title}</h4>
-                                <p className="text-sm text-gray-500">{event.type} - {formatDate(event.approximateDate)}</p>
-                              </div>
-                              <span className="text-xs bg-gray-100 text-gray-600 px-2 py-1 rounded">#{index + 1}</span>
-                            </div>
-                            <p className="text-gray-700 text-sm mb-3">{event.description}</p>
-                            {event.didComplain && (
-                              <div className="bg-blue-50 rounded p-3 text-sm">
-                                <p className="font-medium text-blue-800">Complaint Filed</p>
-                                <p className="text-blue-700">To: {event.complaintTo || "Not specified"}</p>
-                                {event.complaintDate && <p className="text-blue-700">Date: {formatDate(event.complaintDate)}</p>}
-                                {event.companyDidRespond !== undefined && (
-                                  <p className="text-blue-700">Company Response: {event.companyDidRespond ? "Yes" : "No"}</p>
-                                )}
-                                {event.companyResponseDetails && (
-                                  <p className="text-blue-700 mt-1">Response: {event.companyResponseDetails}</p>
-                                )}
-                              </div>
-                            )}
-                            {event.attachments && event.attachments.length > 0 && (
-                              <div className="mt-3 pt-3 border-t">
-                                <p className="text-sm font-medium text-gray-700 mb-2">Attachments ({event.attachments.length})</p>
-                                <div className="flex flex-wrap gap-2">
-                                  {event.attachments.map((attachment) => (
-                                    <a
-                                      key={attachment.id}
-                                      href={attachment.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="flex items-center gap-1 text-xs bg-gray-100 hover:bg-gray-200 px-2 py-1 rounded"
-                                    >
-                                      📎 {attachment.name}
-                                    </a>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <AdminEventBuilder
+                  events={isEditing ? editEvents : submission.events}
+                  setEvents={setEditEvents}
+                  isEditing={isEditing}
+                />
               </CardContent>
             </Card>
 
