@@ -53,7 +53,14 @@ export default function AdminDashboard() {
       setError(null);
       const allUsers = await getAllUsersWithSubmissions();
       setUsers(allUsers);
-      setFilteredUsers(allUsers);
+      const baseList = searchTerm.trim()
+        ? allUsers.filter((u) =>
+            u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+            u.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+            u.lastName.toLowerCase().includes(searchTerm.toLowerCase())
+          )
+        : allUsers;
+      applyFilters(baseList, statusFilter);
     } catch (err: any) {
       setError(err.message || "Failed to load users");
     } finally {
@@ -83,6 +90,10 @@ export default function AdminDashboard() {
     if (status !== "all") {
       if (status === "no-submission") {
         filtered = userList.filter((u) => !u.hasSubmission);
+      } else if (status === "has-submission") {
+        filtered = userList.filter((u) => u.hasSubmission);
+      } else if (status === "admin") {
+        filtered = userList.filter((u) => u.role === "admin");
       } else {
         filtered = userList.filter(
           (u) => u.hasSubmission && u.submissionStatus === status
@@ -103,7 +114,13 @@ export default function AdminDashboard() {
         )
       : users;
     applyFilters(baseList, status);
+    document.getElementById("admin-user-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
+
+  const summaryCardClass = (status: string) =>
+    `cursor-pointer transition-shadow hover:shadow-md ${
+      statusFilter === status ? "ring-2 ring-blue-500 shadow-md" : ""
+    }`;
 
   const handleToggleAdmin = async (userId: string, currentRole: UserRole) => {
     try {
@@ -203,14 +220,36 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
-          <Card>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 mb-8">
+          <Card
+            className={summaryCardClass("all")}
+            onClick={() => handleStatusFilterChange("all")}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                handleStatusFilterChange("all");
+              }
+            }}
+          >
             <CardHeader className="pb-2">
               <CardDescription>Total Users</CardDescription>
               <CardTitle className="text-3xl">{users.length}</CardTitle>
             </CardHeader>
           </Card>
-          <Card>
+          <Card
+            className={summaryCardClass("has-submission")}
+            onClick={() => handleStatusFilterChange("has-submission")}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                handleStatusFilterChange("has-submission");
+              }
+            }}
+          >
             <CardHeader className="pb-2">
               <CardDescription>Submissions</CardDescription>
               <CardTitle className="text-3xl">
@@ -218,7 +257,37 @@ export default function AdminDashboard() {
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card>
+          <Card
+            className={summaryCardClass("no-submission")}
+            onClick={() => handleStatusFilterChange("no-submission")}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                handleStatusFilterChange("no-submission");
+              }
+            }}
+          >
+            <CardHeader className="pb-2">
+              <CardDescription>No Submission</CardDescription>
+              <CardTitle className="text-3xl">
+                {users.filter((u) => !u.hasSubmission).length}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card
+            className={summaryCardClass("submitted")}
+            onClick={() => handleStatusFilterChange("submitted")}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                handleStatusFilterChange("submitted");
+              }
+            }}
+          >
             <CardHeader className="pb-2">
               <CardDescription>Pending Review</CardDescription>
               <CardTitle className="text-3xl">
@@ -226,7 +295,18 @@ export default function AdminDashboard() {
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card>
+          <Card
+            className={summaryCardClass("reviewed")}
+            onClick={() => handleStatusFilterChange("reviewed")}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                handleStatusFilterChange("reviewed");
+              }
+            }}
+          >
             <CardHeader className="pb-2">
               <CardDescription>Reviewed</CardDescription>
               <CardTitle className="text-3xl">
@@ -234,9 +314,28 @@ export default function AdminDashboard() {
               </CardTitle>
             </CardHeader>
           </Card>
+          <Card
+            className={summaryCardClass("admin")}
+            onClick={() => handleStatusFilterChange("admin")}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                handleStatusFilterChange("admin");
+              }
+            }}
+          >
+            <CardHeader className="pb-2">
+              <CardDescription>Admins</CardDescription>
+              <CardTitle className="text-3xl">
+                {users.filter((u) => u.role === "admin").length}
+              </CardTitle>
+            </CardHeader>
+          </Card>
         </div>
 
-        <Card>
+        <Card id="admin-user-list">
           <CardHeader>
             <CardTitle>Users</CardTitle>
             <CardDescription>
@@ -261,7 +360,9 @@ export default function AdminDashboard() {
                   className="h-9 w-full sm:w-48 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
                 >
                   <option value="all">All Status</option>
+                  <option value="admin">Admins</option>
                   <option value="no-submission">No Submission</option>
+                  <option value="has-submission">Has Submission</option>
                   <option value="draft">Draft</option>
                   <option value="submitted">Submitted</option>
                   <option value="reviewed">Reviewed</option>
