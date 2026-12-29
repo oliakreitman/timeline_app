@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
@@ -11,7 +11,7 @@ import { TimelineReview } from "@/components/timeline-review"
 import { AuthDemo } from "@/components/auth/auth-demo"
 import { SuccessModal } from "@/components/ui/success-modal"
 import { useAuth } from "@/lib/auth-context"
-import { saveTimelineSubmission, getUserTimelineSubmission, TimelineSubmission } from "@/lib/database"
+import { saveTimelineSubmission, saveTimelineDraft, getUserTimelineSubmission, TimelineSubmission, InProgressEventDraft } from "@/lib/database"
 import { sortTimelineEvents } from "@/lib/utils"
 import { isUserAuthenticated } from "@/lib/auth"
 import { FormCache, CACHE_KEYS } from "@/lib/cache"
@@ -90,188 +90,330 @@ const steps: Step[] = [
   { id: 4, title: "Review & Submit" },
 ]
 
+const emptyContactInfo = (): ContactInfo => ({
+  firstName: "",
+  lastName: "",
+  email: "",
+  phone: "",
+  address: "",
+  birthday: "",
+  emergencyContactName: "",
+  emergencyContactPhone: "",
+})
+
+const emptyEmployerInfo = (): EmployerInfo => ({
+  companyName: "",
+  location: "",
+  jobTitle: "",
+  startDate: "",
+  endDate: "",
+  payRate: "",
+  employmentType: "",
+})
+
+const hasText = (value?: string) => Boolean(value && value.trim())
+
+const hasDraftContent = (
+  contactInfo: ContactInfo,
+  employerInfo: EmployerInfo,
+  events: TimelineEvent[],
+  complaints: Complaint[],
+  currentStep: number,
+  inProgressEvent: InProgressEventDraft | null
+) => {
+  const contactFilled = Object.values(contactInfo).some((value) => hasText(value))
+  const employerFilled = Object.values(employerInfo).some((value) =>
+    typeof value === "string" ? hasText(value) : Boolean(value)
+  )
+  const inProgressFilled = Boolean(
+    inProgressEvent?.isAdding && (
+      hasText(inProgressEvent.currentEvent?.type) ||
+      hasText(inProgressEvent.currentEvent?.title) ||
+      hasText(inProgressEvent.currentEvent?.description) ||
+      hasText(inProgressEvent.currentEvent?.approximateDate) ||
+      (inProgressEvent.currentEvent?.attachments && inProgressEvent.currentEvent.attachments.length > 0) ||
+      hasText(inProgressEvent.newComplaint?.title) ||
+      hasText(inProgressEvent.companyResponseDetails)
+    )
+  )
+
+  return contactFilled || employerFilled || events.length > 0 || complaints.length > 0 || currentStep > 1 || inProgressFilled
+}
+
 export default function IntakeForm() {
-  const { user, userProfile, isAdmin } = useAuth()
+  const { user, userProfile, loading: authLoading } = useAuth()
   const [showAuthDemo, setShowAuthDemo] = useState(false)
   const [currentStep, setCurrentStep] = useState(1)
-  const [previousUserId, setPreviousUserId] = useState<string | null>(null)
-  const [contactInfo, setContactInfo] = useState<ContactInfo>({
-    firstName: "",
-    lastName: "",
-    email: "",
-    phone: "",
-    address: "",
-    birthday: "",
-    emergencyContactName: "",
-    emergencyContactPhone: "",
-  })
-  const [employerInfo, setEmployerInfo] = useState<EmployerInfo>({
-    companyName: "",
-    location: "",
-    jobTitle: "",
-    startDate: "",
-    endDate: "",
-    payRate: "",
-    employmentType: "",
-  })
+  const [contactInfo, setContactInfo] = useState<ContactInfo>(emptyContactInfo())
+  const [employerInfo, setEmployerInfo] = useState<EmployerInfo>(emptyEmployerInfo())
   const [events, setEvents] = useState<TimelineEvent[]>([])
   const [complaints, setComplaints] = useState<Complaint[]>([])
+  const [inProgressEvent, setInProgressEvent] = useState<InProgressEventDraft | null>(null)
   const [existingSubmission, setExistingSubmission] = useState<TimelineSubmission | null>(null)
   const [loading, setLoading] = useState(false)
+  const [draftHydrated, setDraftHydrated] = useState(false)
+  const [draftLoadFailed, setDraftLoadFailed] = useState(false)
+  const [draftSaveState, setDraftSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle")
   const [showSuccessModal, setShowSuccessModal] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
+  const [successIsUpdate, setSuccessIsUpdate] = useState(false)
+  const skipDraftSaveRef = useRef(false)
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const latestDraftRef = useRef({
+    userId: "",
+    draftHydrated: false,
+    draftLoadFailed: false,
+    isSubmittedTimeline: false,
+    contactInfo: emptyContactInfo(),
+    employerInfo: emptyEmployerInfo(),
+    events: [] as TimelineEvent[],
+    complaints: [] as Complaint[],
+    currentStep: 1,
+    inProgressEvent: null as InProgressEventDraft | null,
+  })
+
+  const isSubmittedTimeline = existingSubmission?.status === "submitted" || existingSubmission?.status === "reviewed"
+
+  const handleInProgressDraftChange = useCallback((draft: InProgressEventDraft | null) => {
+    setInProgressEvent(draft)
+  }, [])
 
   const progress = (currentStep / steps.length) * 100
 
-  // Reset form when user changes
-  const resetForm = () => {
-    setContactInfo({
-      firstName: "",
-      lastName: "",
-      email: "",
-      phone: "",
-      address: "",
-      birthday: "",
-      emergencyContactName: "",
-      emergencyContactPhone: "",
-    });
-    setEmployerInfo({
-      companyName: "",
-      location: "",
-      jobTitle: "",
-      startDate: "",
-      endDate: "",
-      payRate: "",
-      employmentType: "",
-    });
-    setEvents([]);
-    setComplaints([]);
-    setExistingSubmission(null);
-    setCurrentStep(1);
-  };
+  const resetFormState = () => {
+    setCurrentStep(1)
+    setContactInfo(emptyContactInfo())
+    setEmployerInfo(emptyEmployerInfo())
+    setEvents([])
+    setComplaints([])
+    setInProgressEvent(null)
+    setExistingSubmission(null)
+    setDraftHydrated(false)
+    setDraftLoadFailed(false)
+    setDraftSaveState("idle")
+  }
 
-  // Load existing timeline data when user signs in
+  // Load existing timeline or account draft when user signs in
   useEffect(() => {
     const loadExistingTimeline = async () => {
-      if (user && !loading) {
-        // Check if user changed - reset form if different user
-        if (previousUserId && previousUserId !== user.uid) {
-          console.log("User changed, resetting form...");
-          resetForm();
-        }
-        setPreviousUserId(user.uid);
-        
-        setLoading(true);
-        try {
-          console.log("Loading timeline for user:", user.uid);
-          const submission = await getUserTimelineSubmission(user.uid);
-          console.log("Submission found:", submission ? "yes" : "no");
-          
-          if (submission) {
-            console.log("Submission userId:", submission.userId);
-            setExistingSubmission(submission);
-            // Ensure all contact info fields are defined to prevent controlled/uncontrolled input errors
-            setContactInfo({
-              firstName: submission.contactInfo.firstName || "",
-              lastName: submission.contactInfo.lastName || "",
-              email: submission.contactInfo.email || "",
-              phone: submission.contactInfo.phone || "",
-              address: submission.contactInfo.address || "",
-              birthday: submission.contactInfo.birthday || "",
-              emergencyContactName: submission.contactInfo.emergencyContactName || "",
-              emergencyContactPhone: submission.contactInfo.emergencyContactPhone || "",
-            });
-            setEmployerInfo(submission.employerInfo);
-            // Sort events before setting them in state
-            const sortedEvents = sortTimelineEvents([...submission.events]);
-            setEvents(sortedEvents);
-            // Load complaints if they exist
-            if (submission.complaints) {
-              setComplaints(submission.complaints);
-            }
+      if (authLoading) {
+        return
+      }
+
+      if (!user) {
+        resetFormState()
+        return
+      }
+
+      setLoading(true)
+      setDraftHydrated(false)
+      setDraftLoadFailed(false)
+      skipDraftSaveRef.current = true
+      try {
+        const submission = await getUserTimelineSubmission(user.uid)
+        if (submission) {
+          setExistingSubmission(submission)
+          setContactInfo({
+            firstName: submission.contactInfo?.firstName || "",
+            lastName: submission.contactInfo?.lastName || "",
+            email: submission.contactInfo?.email || "",
+            phone: submission.contactInfo?.phone || "",
+            address: submission.contactInfo?.address || "",
+            birthday: submission.contactInfo?.birthday || "",
+            emergencyContactName: submission.contactInfo?.emergencyContactName || "",
+            emergencyContactPhone: submission.contactInfo?.emergencyContactPhone || "",
+          })
+          setEmployerInfo({
+            ...emptyEmployerInfo(),
+            ...(submission.employerInfo || {}),
+          })
+          const sortedEvents = sortTimelineEvents([...(submission.events || [])])
+          setEvents(sortedEvents)
+          setComplaints(submission.complaints || [])
+
+          if (submission.status === "draft") {
+            setCurrentStep(submission.currentStep && submission.currentStep >= 1 && submission.currentStep <= 4 ? submission.currentStep : 1)
+            setInProgressEvent(submission.inProgressEvent || null)
           } else {
-            // No submission found - make sure form is clean
-            resetForm();
+            setCurrentStep(1)
+            setInProgressEvent(null)
           }
-        } catch (error) {
-          console.error("Error loading existing timeline:", error);
-        } finally {
-          setLoading(false);
+        } else {
+          const cachedContactInfo = FormCache.get<ContactInfo>(CACHE_KEYS.CONTACT_INFO, user.uid)
+          const cachedEmployerInfo = FormCache.get<EmployerInfo>(CACHE_KEYS.EMPLOYER_INFO, user.uid)
+          const cachedEvents = FormCache.get<TimelineEvent[]>(CACHE_KEYS.EVENTS, user.uid)
+          const cachedComplaints = FormCache.get<Complaint[]>(CACHE_KEYS.COMPLAINTS, user.uid)
+          const cachedStep = FormCache.get<number>(CACHE_KEYS.CURRENT_STEP, user.uid)
+
+          if (cachedContactInfo) setContactInfo(cachedContactInfo)
+          if (cachedEmployerInfo) setEmployerInfo(cachedEmployerInfo)
+          if (cachedEvents) setEvents(cachedEvents)
+          if (cachedComplaints) setComplaints(cachedComplaints)
+          if (cachedStep) setCurrentStep(cachedStep)
         }
-      }
-    };
-
-    loadExistingTimeline();
-  }, [user]);
-
-  // Auto-save form data to cache
-  useEffect(() => {
-    if (user) {
-      FormCache.set(CACHE_KEYS.CONTACT_INFO, contactInfo, user.uid);
-    }
-  }, [contactInfo, user]);
-
-  useEffect(() => {
-    if (user) {
-      FormCache.set(CACHE_KEYS.EMPLOYER_INFO, employerInfo, user.uid);
-    }
-  }, [employerInfo, user]);
-
-  useEffect(() => {
-    if (user) {
-      FormCache.set(CACHE_KEYS.EVENTS, events, user.uid);
-    }
-  }, [events, user]);
-
-  useEffect(() => {
-    if (user) {
-      FormCache.set(CACHE_KEYS.COMPLAINTS, complaints, user.uid);
-    }
-  }, [complaints, user]);
-
-  useEffect(() => {
-    if (user) {
-      FormCache.set(CACHE_KEYS.CURRENT_STEP, currentStep, user.uid);
-    }
-  }, [currentStep, user]);
-
-  // Load cached data on component mount
-  useEffect(() => {
-    if (user && !existingSubmission) {
-      const cachedContactInfo = FormCache.get<ContactInfo>(CACHE_KEYS.CONTACT_INFO, user.uid);
-      const cachedEmployerInfo = FormCache.get<EmployerInfo>(CACHE_KEYS.EMPLOYER_INFO, user.uid);
-      const cachedEvents = FormCache.get<TimelineEvent[]>(CACHE_KEYS.EVENTS, user.uid);
-      const cachedComplaints = FormCache.get<Complaint[]>(CACHE_KEYS.COMPLAINTS, user.uid);
-      const cachedStep = FormCache.get<number>(CACHE_KEYS.CURRENT_STEP, user.uid);
-
-      if (cachedContactInfo) {
-        setContactInfo(cachedContactInfo);
-      }
-      if (cachedEmployerInfo) {
-        setEmployerInfo(cachedEmployerInfo);
-      }
-      if (cachedEvents) {
-        setEvents(cachedEvents);
-      }
-      if (cachedComplaints) {
-        setComplaints(cachedComplaints);
-      }
-      if (cachedStep) {
-        setCurrentStep(cachedStep);
+      } catch (error) {
+        console.error("Error loading existing timeline:", error)
+        setDraftLoadFailed(true)
+        setDraftSaveState("error")
+      } finally {
+        setLoading(false)
+        setDraftHydrated(true)
+        skipDraftSaveRef.current = false
       }
     }
-  }, [user, existingSubmission]);
+
+    loadExistingTimeline()
+  }, [user, authLoading])
+
+  // Keep a short-lived local cache as a same-browser backup
+  useEffect(() => {
+    if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.CONTACT_INFO, contactInfo, user.uid)
+    }
+  }, [contactInfo, user, draftHydrated])
+
+  useEffect(() => {
+    if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.EMPLOYER_INFO, employerInfo, user.uid)
+    }
+  }, [employerInfo, user, draftHydrated])
+
+  useEffect(() => {
+    if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.EVENTS, events, user.uid)
+    }
+  }, [events, user, draftHydrated])
+
+  useEffect(() => {
+    if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.COMPLAINTS, complaints, user.uid)
+    }
+  }, [complaints, user, draftHydrated])
+
+  useEffect(() => {
+    if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.CURRENT_STEP, currentStep, user.uid)
+    }
+  }, [currentStep, user, draftHydrated])
+
+  // Save the draft to the client's account so it can be restored on any device
+  useEffect(() => {
+    if (!user || !draftHydrated || draftLoadFailed || skipDraftSaveRef.current || isSubmittedTimeline) {
+      return
+    }
+
+    if (!hasDraftContent(contactInfo, employerInfo, events, complaints, currentStep, inProgressEvent)) {
+      return
+    }
+
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current)
+    }
+
+    setDraftSaveState("saving")
+    draftSaveTimerRef.current = setTimeout(async () => {
+      try {
+        const draftId = await saveTimelineDraft({
+          userId: user.uid,
+          contactInfo,
+          employerInfo,
+          events,
+          complaints,
+          currentStep,
+          inProgressEvent,
+        })
+        setExistingSubmission((prev) => {
+          if (prev?.id === draftId && prev.status === "draft") {
+            return prev
+          }
+          return {
+            id: draftId,
+            userId: user.uid,
+            contactInfo,
+            employerInfo,
+            events,
+            complaints,
+            currentStep,
+            inProgressEvent,
+            status: "draft",
+            submittedAt: prev?.submittedAt || "",
+            updatedAt: new Date().toISOString(),
+          }
+        })
+        setDraftSaveState("saved")
+      } catch (error) {
+        console.error("Error autosaving timeline draft:", error)
+        setDraftSaveState("error")
+      }
+    }, 800)
+
+    return () => {
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current)
+      }
+    }
+  }, [user, draftHydrated, draftLoadFailed, isSubmittedTimeline, contactInfo, employerInfo, events, complaints, currentStep, inProgressEvent])
+
+  latestDraftRef.current = {
+    userId: user?.uid || "",
+    draftHydrated,
+    draftLoadFailed,
+    isSubmittedTimeline,
+    contactInfo,
+    employerInfo,
+    events,
+    complaints,
+    currentStep,
+    inProgressEvent,
+  }
+
+  useEffect(() => {
+    const flushDraft = () => {
+      const latest = latestDraftRef.current
+      if (!latest.userId || !latest.draftHydrated || latest.draftLoadFailed || latest.isSubmittedTimeline || skipDraftSaveRef.current) {
+        return
+      }
+      if (!hasDraftContent(latest.contactInfo, latest.employerInfo, latest.events, latest.complaints, latest.currentStep, latest.inProgressEvent)) {
+        return
+      }
+      void saveTimelineDraft({
+        userId: latest.userId,
+        contactInfo: latest.contactInfo,
+        employerInfo: latest.employerInfo,
+        events: latest.events,
+        complaints: latest.complaints,
+        currentStep: latest.currentStep,
+        inProgressEvent: latest.inProgressEvent,
+      })
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushDraft()
+      }
+    }
+
+    window.addEventListener("pagehide", flushDraft)
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    return () => {
+      window.removeEventListener("pagehide", flushDraft)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+    }
+  }, [])
 
   // Show auth demo when no user, hide when user logs in
   useEffect(() => {
-    if (!user) {
-      setShowAuthDemo(true);
-      // Clear any cached data when user signs out
-      FormCache.clear();
-    } else {
-      setShowAuthDemo(false);
+    if (authLoading) {
+      return
     }
-  }, [user]);
+
+    if (!user) {
+      setShowAuthDemo(true)
+      FormCache.clear()
+    } else {
+      setShowAuthDemo(false)
+    }
+  }, [user, authLoading])
 
   // Validate contact information
   const validateContactInfo = (): boolean => {
@@ -402,6 +544,11 @@ export default function IntakeForm() {
       return;
     }
 
+    skipDraftSaveRef.current = true
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current)
+    }
+
     setLoading(true);
     try {
       const submissionData = {
@@ -410,7 +557,9 @@ export default function IntakeForm() {
         employerInfo,
         events,
         complaints,
-        status: 'submitted' as const
+        status: 'submitted' as const,
+        currentStep: 4,
+        inProgressEvent: null
       };
 
       const submissionId = await saveTimelineSubmission(submissionData);
@@ -419,9 +568,10 @@ export default function IntakeForm() {
       setExistingSubmission({
         id: submissionId,
         ...submissionData,
-        submittedAt: new Date().toISOString(),
+        submittedAt: existingSubmission?.submittedAt || new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
+      setInProgressEvent(null)
 
       // Send email notification
       try {
@@ -456,7 +606,8 @@ export default function IntakeForm() {
       FormCache.clear(user.uid);
       
       // Show success modal
-      setSuccessMessage(existingSubmission ? "Timeline updated successfully! You can review or change it under \"Account\" page" : "Timeline submitted successfully! You can review or change it under \"Account\" page");
+      setSuccessIsUpdate(isSubmittedTimeline);
+      setSuccessMessage(isSubmittedTimeline ? "Timeline updated successfully! You can review or change it under \"Account\" page" : "Timeline submitted successfully! You can review or change it under \"Account\" page");
       setShowSuccessModal(true);
     } catch (error) {
       console.error("Error submitting timeline:", error);
@@ -471,12 +622,24 @@ export default function IntakeForm() {
       }
     } finally {
       setLoading(false);
+      skipDraftSaveRef.current = false
     }
   }
 
 
+  if (authLoading || (user && !draftHydrated && !showAuthDemo)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-primary mx-auto mb-4"></div>
+          <p className="text-xl text-foreground">Loading...</p>
+        </div>
+      </div>
+    )
+  }
+
   // Show authentication demo if user is not signed in or if showAuthDemo is true
-  if (showAuthDemo) {
+  if (!user || showAuthDemo) {
     return <AuthDemo onBackToApp={() => setShowAuthDemo(false)} />
   }
 
@@ -492,16 +655,15 @@ export default function IntakeForm() {
                 Welcome, {userProfile?.firstName && userProfile?.lastName 
                   ? `${userProfile.firstName} ${userProfile.lastName}`
                   : userProfile?.displayName || user.email}
-              </div>
-              <div className="flex gap-2 items-center">
-                {isAdmin && (
-                  <a
-                    href="/admin"
-                    className="px-3 py-1.5 text-xs font-medium bg-purple-100 text-purple-800 rounded hover:bg-purple-200 transition-colors"
-                  >
-                    Admin Dashboard
-                  </a>
+                {!isSubmittedTimeline && draftSaveState !== "idle" && (
+                  <span className="ml-3">
+                    {draftSaveState === "saving" && "Saving draft..."}
+                    {draftSaveState === "saved" && "Draft saved"}
+                    {draftSaveState === "error" && "Draft could not be saved"}
+                  </span>
                 )}
+              </div>
+              <div className="flex gap-2">
                 <Button
                   variant="outline"
                   size="sm"
@@ -574,7 +736,17 @@ export default function IntakeForm() {
 
             {currentStep === 2 && <EmployerForm employerInfo={employerInfo} setEmployerInfo={setEmployerInfo} />}
 
-            {currentStep === 3 && <EventBuilder events={events} setEvents={setEvents} complaints={complaints} setComplaints={setComplaints} userId={user?.uid || ''} />}
+            {currentStep === 3 && (
+              <EventBuilder
+                events={events}
+                setEvents={setEvents}
+                complaints={complaints}
+                setComplaints={setComplaints}
+                userId={user?.uid || ''}
+                initialDraft={inProgressEvent}
+                onDraftChange={handleInProgressDraftChange}
+              />
+            )}
 
             {currentStep === 4 && (
               <TimelineReview
@@ -602,7 +774,7 @@ export default function IntakeForm() {
                   disabled={loading}
                   className="bg-green-600 hover:bg-green-700 text-white dark:bg-green-700 dark:hover:bg-green-800"
                 >
-                  {loading ? "Saving..." : existingSubmission ? "Update Timeline" : "Submit Timeline"}
+                  {loading ? "Saving..." : isSubmittedTimeline ? "Update Timeline" : "Submit Timeline"}
                 </Button>
               )}
             </div>
@@ -614,9 +786,9 @@ export default function IntakeForm() {
       <SuccessModal
         isOpen={showSuccessModal}
         onClose={() => setShowSuccessModal(false)}
-        title={existingSubmission ? "Timeline Updated!" : "Timeline Submitted!"}
+        title={successIsUpdate ? "Timeline Updated!" : "Timeline Submitted!"}
         message={successMessage}
-        isUpdate={!!existingSubmission}
+        isUpdate={successIsUpdate}
       />
     </div>
   )

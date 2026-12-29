@@ -118,7 +118,7 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onEditTimeline }) => {
             <div className="text-center">
               <h3 className="text-lg font-semibold mb-2 text-foreground">No Timeline Found</h3>
               <p className="text-muted-foreground mb-4">
-                You haven't submitted a timeline yet.
+                You haven't started a timeline yet.
               </p>
               {onEditTimeline && (
                 <Button onClick={onEditTimeline} variant="outline">

@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { TimelineEvent, Complaint } from "@/app/page"
 import { Plus, Trash2, Edit } from "lucide-react"
 import { sortTimelineEvents } from "@/lib/utils"
-import { uploadFile } from "@/lib/database"
+import { InProgressEventDraft, uploadFile } from "@/lib/database"
 
 interface EventBuilderProps {
   events: TimelineEvent[]
@@ -16,45 +16,97 @@ interface EventBuilderProps {
   complaints: Complaint[]
   setComplaints: React.Dispatch<React.SetStateAction<Complaint[]>>
   userId: string
+  initialDraft?: InProgressEventDraft | null
+  onDraftChange?: (draft: InProgressEventDraft | null) => void
 }
 
-export function EventBuilder({ events, setEvents, complaints, setComplaints, userId }: EventBuilderProps) {
-  const [isAdding, setIsAdding] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [useExactDate, setUseExactDate] = useState(true)
-  const [currentEvent, setCurrentEvent] = useState<Partial<TimelineEvent>>({
-    type: "",
-    title: "",
-    description: "",
-    approximateDate: "",
-    details: {},
-    attachments: [],
-    didComplain: false,
-    complaintTo: "",
-    complaintDate: ""
-  })
+const emptyCurrentEvent = (): Partial<TimelineEvent> => ({
+  type: "",
+  title: "",
+  description: "",
+  approximateDate: "",
+  details: {},
+  attachments: [],
+  didComplain: false,
+  complaintTo: "",
+  complaintDate: ""
+})
+
+const emptyNewComplaint = (): Partial<Complaint> => ({
+  title: "",
+  description: "",
+  approximateDate: "",
+  complaintTo: "",
+  complaintDate: ""
+})
+
+export function EventBuilder({ events, setEvents, complaints, setComplaints, userId, initialDraft, onDraftChange }: EventBuilderProps) {
+  const [isAdding, setIsAdding] = useState(Boolean(initialDraft?.isAdding))
+  const [editingId, setEditingId] = useState<string | null>(initialDraft?.editingId ?? null)
+  const [useExactDate, setUseExactDate] = useState(initialDraft?.useExactDate ?? true)
+  const [currentEvent, setCurrentEvent] = useState<Partial<TimelineEvent>>(
+    initialDraft?.currentEvent ? { ...emptyCurrentEvent(), ...initialDraft.currentEvent } : emptyCurrentEvent()
+  )
   
   // Store actual File objects for upload
   const [filesToUpload, setFilesToUpload] = useState<File[]>([])
   
   // Complaint tracking state
-  const [showComplaintQuestion, setShowComplaintQuestion] = useState(false)
-  const [isCreatingNewComplaint, setIsCreatingNewComplaint] = useState(false)
-  const [selectedComplaintId, setSelectedComplaintId] = useState<string>("")
-  const [newComplaint, setNewComplaint] = useState<Partial<Complaint>>({
-    title: "",
-    description: "",
-    approximateDate: "",
-    complaintTo: "",
-    complaintDate: ""
-  })
+  const [showComplaintQuestion, setShowComplaintQuestion] = useState(Boolean(initialDraft?.showComplaintQuestion))
+  const [isCreatingNewComplaint, setIsCreatingNewComplaint] = useState(Boolean(initialDraft?.isCreatingNewComplaint))
+  const [selectedComplaintId, setSelectedComplaintId] = useState<string>(initialDraft?.selectedComplaintId || "")
+  const [newComplaint, setNewComplaint] = useState<Partial<Complaint>>(
+    initialDraft?.newComplaint ? { ...emptyNewComplaint(), ...initialDraft.newComplaint } : emptyNewComplaint()
+  )
 
   // Company response state
-  const [showCompanyResponseQuestion, setShowCompanyResponseQuestion] = useState(false)
-  const [companyDidRespond, setCompanyDidRespond] = useState<boolean | null>(null)
-  const [companyResponseDate, setCompanyResponseDate] = useState("")
-  const [useExactCompanyResponseDate, setUseExactCompanyResponseDate] = useState(true)
-  const [companyResponseDetails, setCompanyResponseDetails] = useState("")
+  const [showCompanyResponseQuestion, setShowCompanyResponseQuestion] = useState(Boolean(initialDraft?.showCompanyResponseQuestion))
+  const [companyDidRespond, setCompanyDidRespond] = useState<boolean | null>(
+    initialDraft?.companyDidRespond ?? null
+  )
+  const [companyResponseDate, setCompanyResponseDate] = useState(initialDraft?.companyResponseDate || "")
+  const [useExactCompanyResponseDate, setUseExactCompanyResponseDate] = useState(initialDraft?.useExactCompanyResponseDate ?? true)
+  const [companyResponseDetails, setCompanyResponseDetails] = useState(initialDraft?.companyResponseDetails || "")
+
+  useEffect(() => {
+    if (!onDraftChange) return
+
+    if (!isAdding) {
+      onDraftChange(null)
+      return
+    }
+
+    onDraftChange({
+      isAdding,
+      editingId,
+      useExactDate,
+      currentEvent,
+      showComplaintQuestion,
+      isCreatingNewComplaint,
+      selectedComplaintId,
+      newComplaint,
+      showCompanyResponseQuestion,
+      companyDidRespond,
+      companyResponseDate,
+      useExactCompanyResponseDate,
+      companyResponseDetails
+    })
+  }, [
+    isAdding,
+    editingId,
+    useExactDate,
+    currentEvent,
+    showComplaintQuestion,
+    isCreatingNewComplaint,
+    selectedComplaintId,
+    newComplaint,
+    showCompanyResponseQuestion,
+    companyDidRespond,
+    companyResponseDate,
+    useExactCompanyResponseDate,
+    companyResponseDetails,
+    onDraftChange
+  ])
 
   const eventTypes = [
     { value: "harassment", label: "Harassment/Discrimination" },

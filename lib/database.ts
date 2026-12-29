@@ -92,37 +92,67 @@ export interface EmployerInfo {
   useExactEndDate?: boolean;
 }
 
+export interface TimelineSubmissionEvent {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  approximateDate: string;
+  details: Record<string, any>;
+  attachments?: Array<{
+    id: string;
+    name: string;
+    type: string;
+    size: number;
+    url?: string;
+  }>;
+  complaintId?: string;
+  didComplain?: boolean;
+  complaintTo?: string;
+  complaintDate?: string;
+  companyDidRespond?: boolean;
+  companyResponseDate?: string;
+  companyResponseDetails?: string;
+}
+
+export interface InProgressEventDraft {
+  isAdding: boolean;
+  editingId: string | null;
+  useExactDate: boolean;
+  currentEvent: Partial<TimelineSubmissionEvent>;
+  showComplaintQuestion: boolean;
+  isCreatingNewComplaint: boolean;
+  selectedComplaintId: string;
+  newComplaint: Partial<Complaint>;
+  showCompanyResponseQuestion: boolean;
+  companyDidRespond: boolean | null;
+  companyResponseDate: string;
+  useExactCompanyResponseDate: boolean;
+  companyResponseDetails: string;
+}
+
 export interface TimelineSubmission {
   id?: string;
   userId: string;
   contactInfo: ContactInfo;
   employerInfo: EmployerInfo;
-  events: Array<{
-    id: string;
-    type: string;
-    title: string;
-    description: string;
-    approximateDate: string;
-    details: Record<string, any>;
-    attachments?: Array<{
-      id: string;
-      name: string;
-      type: string;
-      size: number;
-      url?: string;
-    }>;
-    complaintId?: string;
-    didComplain?: boolean;
-    complaintTo?: string;
-    complaintDate?: string;
-    companyDidRespond?: boolean;
-    companyResponseDate?: string;
-    companyResponseDetails?: string;
-  }>;
+  events: TimelineSubmissionEvent[];
   complaints?: Complaint[];
   submittedAt: string;
   updatedAt: string;
   status: 'draft' | 'submitted' | 'reviewed';
+  currentStep?: number;
+  inProgressEvent?: InProgressEventDraft | null;
+}
+
+export interface TimelineDraftData {
+  userId: string;
+  contactInfo: ContactInfo;
+  employerInfo: EmployerInfo;
+  events: TimelineSubmissionEvent[];
+  complaints?: Complaint[];
+  currentStep: number;
+  inProgressEvent: InProgressEventDraft | null;
 }
 
 // Helper function to check authentication
@@ -370,15 +400,21 @@ export const saveTimelineSubmission = async (submissionData: Omit<TimelineSubmis
     if (existingSubmission) {
       // Update existing submission
       const docRef = doc(db, "timelineSubmissions", existingSubmission.id!);
+      const now = new Date().toISOString();
       await updateDoc(docRef, {
         ...submissionData,
-        updatedAt: new Date().toISOString()
+        inProgressEvent: null,
+        updatedAt: now,
+        ...(submissionData.status === 'submitted' && existingSubmission.status === 'draft'
+          ? { submittedAt: now }
+          : {})
       });
       return existingSubmission.id!;
     } else {
       // Create new submission
       const docRef = await addDoc(collection(db, "timelineSubmissions"), {
         ...submissionData,
+        inProgressEvent: null,
         submittedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
@@ -386,6 +422,48 @@ export const saveTimelineSubmission = async (submissionData: Omit<TimelineSubmis
     }
   } catch (error) {
     console.error("Error saving timeline submission:", error);
+    throw error;
+  }
+};
+
+const removeUndefinedValues = <T>(value: T): T => {
+  return JSON.parse(JSON.stringify(value)) as T;
+};
+
+export const saveTimelineDraft = async (draftData: TimelineDraftData): Promise<string> => {
+  try {
+    const canAccess = await checkAuthorizationForUser(draftData.userId);
+    if (!canAccess) {
+      throw new Error("Access denied: You don't have permission to save this draft");
+    }
+
+    const existingSubmission = await getUserTimelineSubmission(draftData.userId);
+    if (existingSubmission && existingSubmission.status !== 'draft') {
+      return existingSubmission.id!;
+    }
+
+    const payload = removeUndefinedValues({
+      userId: draftData.userId,
+      contactInfo: draftData.contactInfo,
+      employerInfo: draftData.employerInfo,
+      events: draftData.events,
+      complaints: draftData.complaints || [],
+      currentStep: draftData.currentStep,
+      inProgressEvent: draftData.inProgressEvent,
+      status: 'draft' as const,
+      submittedAt: existingSubmission?.submittedAt || '',
+      updatedAt: new Date().toISOString()
+    });
+
+    if (existingSubmission?.id) {
+      await updateDoc(doc(db, "timelineSubmissions", existingSubmission.id), payload);
+      return existingSubmission.id;
+    }
+
+    const docRef = await addDoc(collection(db, "timelineSubmissions"), payload);
+    return docRef.id;
+  } catch (error) {
+    console.error("Error saving timeline draft:", error);
     throw error;
   }
 };

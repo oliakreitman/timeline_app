@@ -136,7 +136,7 @@ export const TimelineDisplay: React.FC<TimelineDisplayProps> = ({ timeline, onEd
       </div>
 
       <div className="text-sm text-muted-foreground">
-        <p>Submitted: {formatDate(timeline.submittedAt)}</p>
+        <p>{timeline.status === "draft" ? "Draft saved" : "Submitted"}: {formatDate(timeline.status === "draft" ? timeline.updatedAt : timeline.submittedAt)}</p>
         {timeline.updatedAt !== timeline.submittedAt && (
           <p>Last Updated: {formatDate(timeline.updatedAt)}</p>
         )}
