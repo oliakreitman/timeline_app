@@ -168,17 +168,40 @@ export const getCurrentUser = (): User | null => {
 const getPasswordResetActionSettings = (): ActionCodeSettings => {
   const origin = typeof window !== "undefined" ? window.location.origin : "https://nickstimelineapp.com";
   return {
-    url: `${origin}/reset-password`,
-    handleCodeInApp: true,
+    url: `${origin}/`,
+    handleCodeInApp: false,
   };
+};
+
+const sendFirebasePasswordResetEmail = async (email: string): Promise<void> => {
+  await sendPasswordResetEmail(auth, email, getPasswordResetActionSettings());
 };
 
 // Send password reset email
 export const resetPassword = async (email: string): Promise<void> => {
   try {
-    await sendPasswordResetEmail(auth, email, getPasswordResetActionSettings());
+    const response = await fetch("/api/send-password-reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+
+    if (response.ok) {
+      return;
+    }
+
+    const payload = await response.json().catch(() => ({}));
+    if (response.status === 503 && payload?.fallback) {
+      await sendFirebasePasswordResetEmail(email);
+      return;
+    }
+
+    throw new Error(payload?.message || "Unable to send reset email. Please try again.");
   } catch (error: any) {
-    // Re-throw error to be handled by the UI with user-friendly messages
+    if (error?.message === "Failed to fetch") {
+      await sendFirebasePasswordResetEmail(email);
+      return;
+    }
     throw error;
   }
 };
