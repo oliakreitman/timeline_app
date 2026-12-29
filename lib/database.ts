@@ -250,9 +250,10 @@ export const updateUserProfile = async (userId: string, userData: Partial<UserPr
       throw new Error("User ID mismatch: Cannot update profile for different user");
     }
     
+    const { role: _ignoredRole, ...safeUserData } = userData;
     const docRef = doc(db, "users", userId);
     await updateDoc(docRef, {
-      ...userData,
+      ...safeUserData,
       updatedAt: new Date().toISOString()
     });
   } catch (error) {
@@ -358,6 +359,11 @@ export const deleteTimelineEvent = async (eventId: string): Promise<void> => {
 // Timeline Submission Operations
 export const saveTimelineSubmission = async (submissionData: Omit<TimelineSubmission, 'id' | 'submittedAt' | 'updatedAt'>): Promise<string> => {
   try {
+    const canAccess = await checkAuthorizationForUser(submissionData.userId);
+    if (!canAccess) {
+      throw new Error("Access denied: You don't have permission to save this submission");
+    }
+
     // Check if user already has a timeline submission
     const existingSubmission = await getUserTimelineSubmission(submissionData.userId);
     
@@ -386,6 +392,11 @@ export const saveTimelineSubmission = async (submissionData: Omit<TimelineSubmis
 
 export const getUserTimelineSubmission = async (userId: string): Promise<TimelineSubmission | null> => {
   try {
+    const canAccess = await checkAuthorizationForUser(userId);
+    if (!canAccess) {
+      throw new Error("Access denied: You don't have permission to access this submission");
+    }
+
     const q = query(
       collection(db, "timelineSubmissions"),
       where("userId", "==", userId)

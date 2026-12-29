@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { auth, db } from '@/lib/firebase';
-import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, query, where } from 'firebase/firestore';
 
 export default function FirebaseDebug() {
   const { user, userProfile, loading } = useAuth();
@@ -50,7 +50,10 @@ export default function FirebaseDebug() {
 
         // Test timelineEvents collection access
         try {
-          const eventsQuery = collection(db, 'timelineEvents');
+          const eventsQuery = query(
+            collection(db, 'timelineEvents'),
+            where('userId', '==', user.uid)
+          );
           const eventsSnapshot = await getDocs(eventsQuery);
           info.timelineEventsCollection = {
             status: 'SUCCESS',
@@ -66,7 +69,10 @@ export default function FirebaseDebug() {
 
         // Test timelineSubmissions collection access
         try {
-          const submissionsQuery = collection(db, 'timelineSubmissions');
+          const submissionsQuery = query(
+            collection(db, 'timelineSubmissions'),
+            where('userId', '==', user.uid)
+          );
           const submissionsSnapshot = await getDocs(submissionsQuery);
           info.timelineSubmissionsCollection = {
             status: 'SUCCESS',
