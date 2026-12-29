@@ -40,16 +40,107 @@ const emptyNewComplaint = (): Partial<Complaint> => ({
   complaintDate: ""
 })
 
+type PendingUpload = {
+  attachmentId: string
+  file: File
+}
+
+type EventAttachment = NonNullable<TimelineEvent["attachments"]>[number]
+
+type ResolveAttachmentsResult = {
+  attachments: EventAttachment[]
+  failedNames: string[]
+  missingNames: string[]
+}
+
+const savedAttachments = (attachments?: TimelineEvent["attachments"]) =>
+  (attachments || []).filter((attachment) => Boolean(attachment.url))
+
+const buildUploadError = (failedNames: string[], missingNames: string[]) => {
+  const parts: string[] = []
+
+  if (failedNames.length > 0) {
+    parts.push(
+      `Could not upload ${failedNames.join(", ")}. Check your internet connection, then retry.`
+    )
+  }
+
+  if (missingNames.length > 0) {
+    const isSingle = missingNames.length === 1
+    parts.push(
+      `${missingNames.join(", ")} ${isSingle ? "is" : "are"} missing. Please attach ${isSingle ? "it" : "them"} again or remove ${isSingle ? "it" : "them"}.`
+    )
+  }
+
+  return parts.join(" ")
+}
+
+const resolveAttachments = async (
+  attachments: NonNullable<TimelineEvent["attachments"]>,
+  pendingUploads: PendingUpload[],
+  userId: string
+): Promise<ResolveAttachmentsResult> => {
+  const pendingById = new Map(pendingUploads.map((item) => [item.attachmentId, item.file]))
+  const failedNames: string[] = []
+  const missingNames: string[] = []
+
+  const resolved = await Promise.all(
+    attachments.map(async (attachment) => {
+      const file = pendingById.get(attachment.id)
+      if (!file) {
+        if (attachment.url) {
+          return attachment
+        }
+
+        missingNames.push(attachment.name)
+        return attachment
+      }
+
+      try {
+        const url = await uploadFile(file, userId, attachment.id)
+        return {
+          ...attachment,
+          url
+        }
+      } catch (error) {
+        console.error(`Error uploading file ${file.name}:`, error)
+        failedNames.push(file.name)
+        return attachment
+      }
+    })
+  )
+
+  return {
+    attachments: resolved,
+    failedNames,
+    missingNames
+  }
+}
+
 export function EventBuilder({ events, setEvents, complaints, setComplaints, userId, initialDraft, onDraftChange }: EventBuilderProps) {
   const [isAdding, setIsAdding] = useState(Boolean(initialDraft?.isAdding))
   const [editingId, setEditingId] = useState<string | null>(initialDraft?.editingId ?? null)
   const [useExactDate, setUseExactDate] = useState(initialDraft?.useExactDate ?? true)
-  const [currentEvent, setCurrentEvent] = useState<Partial<TimelineEvent>>(
-    initialDraft?.currentEvent ? { ...emptyCurrentEvent(), ...initialDraft.currentEvent } : emptyCurrentEvent()
-  )
+  const restoredEvent = initialDraft?.currentEvent
+    ? { ...emptyCurrentEvent(), ...initialDraft.currentEvent }
+    : emptyCurrentEvent()
+  const restoredAttachments = restoredEvent.attachments || []
+  const keptDraftAttachments = restoredAttachments.filter((attachment) => Boolean(attachment.url))
+  const droppedUnsavedAttachments = restoredAttachments.length !== keptDraftAttachments.length
+
+  const [currentEvent, setCurrentEvent] = useState<Partial<TimelineEvent>>({
+    ...restoredEvent,
+    attachments: keptDraftAttachments
+  })
   
-  // Store actual File objects for upload
-  const [filesToUpload, setFilesToUpload] = useState<File[]>([])
+  // Store actual File objects for upload, keyed by attachment id
+  const [filesToUpload, setFilesToUpload] = useState<PendingUpload[]>([])
+  const [isSaving, setIsSaving] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(
+    droppedUnsavedAttachments
+      ? "Some attachments were not uploaded yet and need to be added again."
+      : null
+  )
   
   // Complaint tracking state
   const [showComplaintQuestion, setShowComplaintQuestion] = useState(Boolean(initialDraft?.showComplaintQuestion))
@@ -162,7 +253,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
       url?: string
     }> = [];
     
-    const newFiles: File[] = [];
+    const newFiles: PendingUpload[] = [];
 
     Array.from(files).forEach((file) => {
       if (validateFile(file)) {
@@ -173,7 +264,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
           type: file.type,
           size: file.size
         });
-        newFiles.push(file);
+        newFiles.push({ attachmentId, file });
       }
     });
 
@@ -183,6 +274,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
         attachments: [...(prev.attachments || []), ...newAttachments]
       }));
       setFilesToUpload(prev => [...prev, ...newFiles]);
+      setUploadError(null);
     }
 
     // Reset the input
@@ -194,17 +286,129 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
       ...prev,
       attachments: prev.attachments?.filter(att => att.id !== attachmentId) || []
     }));
-    
-    // Also remove from files to upload (by index)
-    setFilesToUpload(prev => {
-      const attachment = currentEvent.attachments?.find(att => att.id === attachmentId);
-      if (attachment) {
-        const index = currentEvent.attachments?.findIndex(att => att.id === attachmentId) || 0;
-        return prev.filter((_, i) => i !== index);
-      }
-      return prev;
-    });
+    setFilesToUpload(prev => prev.filter((item) => item.attachmentId !== attachmentId));
   };
+
+  const applyResolvedAttachments = (result: ResolveAttachmentsResult) => {
+    setCurrentEvent(prev => ({
+      ...prev,
+      attachments: result.attachments
+    }))
+    setFilesToUpload(prev =>
+      prev.filter((item) => {
+        const attachment = result.attachments.find((entry) => entry.id === item.attachmentId)
+        return !attachment?.url
+      })
+    )
+  }
+
+  const applyComplaintLink = (
+    eventId: string,
+    eventDate: string,
+    previousComplaintId?: string
+  ) => {
+    if (!currentEvent.didComplain) {
+      if (previousComplaintId) {
+        setComplaints(prev => prev.map(complaint =>
+          complaint.id === previousComplaintId
+            ? {
+                ...complaint,
+                relatedEventIds: (complaint.relatedEventIds || []).filter(id => id !== eventId),
+                updatedAt: new Date().toISOString()
+              }
+            : complaint
+        ))
+      }
+
+      return {
+        complaintId: "",
+        complaintTo: "",
+        complaintDate: ""
+      }
+    }
+
+    if (
+      isCreatingNewComplaint &&
+      newComplaint.title &&
+      newComplaint.description &&
+      newComplaint.complaintTo &&
+      newComplaint.complaintDate
+    ) {
+      const newComplaintData: Complaint = {
+        id: Date.now().toString() + "_complaint",
+        userId: userId,
+        title: newComplaint.title,
+        description: newComplaint.description,
+        approximateDate: eventDate,
+        complaintTo: newComplaint.complaintTo,
+        complaintDate: newComplaint.complaintDate,
+        relatedEventIds: [eventId],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }
+
+      setComplaints(prev => {
+        const updated = previousComplaintId
+          ? prev.map(complaint =>
+              complaint.id === previousComplaintId
+                ? {
+                    ...complaint,
+                    relatedEventIds: (complaint.relatedEventIds || []).filter(id => id !== eventId),
+                    updatedAt: new Date().toISOString()
+                  }
+                : complaint
+            )
+          : prev
+
+        return [...updated, newComplaintData]
+      })
+
+      return {
+        complaintId: newComplaintData.id || "",
+        complaintTo: newComplaintData.complaintTo,
+        complaintDate: newComplaintData.complaintDate
+      }
+    }
+
+    const linkedComplaintId = selectedComplaintId || currentEvent.complaintId || ""
+    if (linkedComplaintId) {
+      const linkedComplaint = complaints.find(complaint => complaint.id === linkedComplaintId)
+
+      setComplaints(prev => prev.map(complaint => {
+        let relatedEventIds = complaint.relatedEventIds || []
+
+        if (previousComplaintId && complaint.id === previousComplaintId && previousComplaintId !== linkedComplaintId) {
+          relatedEventIds = relatedEventIds.filter(id => id !== eventId)
+        }
+
+        if (complaint.id === linkedComplaintId && !relatedEventIds.includes(eventId)) {
+          relatedEventIds = [...relatedEventIds, eventId]
+        }
+
+        if (relatedEventIds !== complaint.relatedEventIds) {
+          return {
+            ...complaint,
+            relatedEventIds,
+            updatedAt: new Date().toISOString()
+          }
+        }
+
+        return complaint
+      }))
+
+      return {
+        complaintId: linkedComplaintId,
+        complaintTo: linkedComplaint?.complaintTo || currentEvent.complaintTo || "",
+        complaintDate: linkedComplaint?.complaintDate || currentEvent.complaintDate || ""
+      }
+    }
+
+    return {
+      complaintId: currentEvent.complaintId || "",
+      complaintTo: currentEvent.complaintTo || "",
+      complaintDate: currentEvent.complaintDate || ""
+    }
+  }
 
   const handleAddEvent = async () => {
     console.log("handleAddEvent called", {
@@ -218,75 +422,39 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
     });
     
     if (currentEvent.type && currentEvent.title && currentEvent.description && currentEvent.approximateDate) {
+      setIsSaving(true)
+      setUploadError(null)
       try {
-        // Upload files first if any
-        let attachmentsWithUrls = currentEvent.attachments || [];
-        
-        if (filesToUpload.length > 0) {
-          const uploadPromises = filesToUpload.map(async (file, index) => {
-            const attachment = currentEvent.attachments?.[index];
-            if (attachment) {
-              try {
-                const url = await uploadFile(file, userId, attachment.id);
-                return {
-                  ...attachment,
-                  url
-                };
-              } catch (error) {
-                console.error(`Error uploading file ${file.name}:`, error);
-                return attachment; // Keep attachment without URL if upload fails
-              }
-            }
-            return null;
-          });
-          
-          const uploadedAttachments = await Promise.all(uploadPromises);
-          attachmentsWithUrls = uploadedAttachments.filter(att => att !== null) as any[];
+        const result = await resolveAttachments(
+          currentEvent.attachments || [],
+          filesToUpload,
+          userId
+        )
+        applyResolvedAttachments(result)
+
+        if (result.failedNames.length > 0 || result.missingNames.length > 0) {
+          setUploadError(buildUploadError(result.failedNames, result.missingNames))
+          return
         }
         
+        const newEventId = Date.now().toString()
+        const complaintLink = applyComplaintLink(newEventId, currentEvent.approximateDate)
+
         const newEvent: TimelineEvent = {
-          id: Date.now().toString(),
+          id: newEventId,
           type: currentEvent.type,
           title: currentEvent.title,
           description: currentEvent.description,
           approximateDate: currentEvent.approximateDate,
           details: currentEvent.details || {},
-          attachments: attachmentsWithUrls,
+          attachments: savedAttachments(result.attachments),
           didComplain: currentEvent.didComplain || false,
-          complaintTo: currentEvent.complaintTo || "",
-          complaintDate: currentEvent.complaintDate || "",
-          complaintId: currentEvent.complaintId || "",
+          complaintTo: complaintLink.complaintTo,
+          complaintDate: complaintLink.complaintDate,
+          complaintId: complaintLink.complaintId,
           companyDidRespond: companyDidRespond === true,
           companyResponseDate: companyDidRespond === true ? companyResponseDate : "",
           companyResponseDetails: companyDidRespond === true ? companyResponseDetails : ""
-        }
-
-        // Handle complaint creation if needed
-        let complaintId = currentEvent.complaintId
-        if (currentEvent.didComplain && isCreatingNewComplaint && newComplaint.title && newComplaint.description && newComplaint.complaintTo && newComplaint.complaintDate) {
-          const newComplaintData: Complaint = {
-            id: Date.now().toString() + "_complaint",
-            userId: userId,
-            title: newComplaint.title,
-            description: newComplaint.description,
-            approximateDate: currentEvent.approximateDate, // When the incident happened (same as event date)
-            complaintTo: newComplaint.complaintTo,
-            complaintDate: newComplaint.complaintDate, // When they actually complained
-            relatedEventIds: [newEvent.id],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          }
-          
-          setComplaints(prev => [...prev, newComplaintData])
-          complaintId = newComplaintData.id
-          newEvent.complaintId = complaintId
-        } else if (currentEvent.didComplain && selectedComplaintId) {
-          // Add event to existing complaint
-          setComplaints(prev => prev.map(complaint => 
-            complaint.id === selectedComplaintId 
-              ? { ...complaint, relatedEventIds: [...complaint.relatedEventIds, newEvent.id] }
-              : complaint
-          ))
         }
         
         // Add new event and maintain sorting
@@ -295,7 +463,9 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
         resetForm()
       } catch (error) {
         console.error("Error adding event:", error);
-        alert("Error adding event. Please try again.");
+        setUploadError("Could not save this event. Please try again.");
+      } finally {
+        setIsSaving(false)
       }
     } else {
       console.log("Form validation failed - missing required fields");
@@ -305,30 +475,19 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
 
   const handleEditEvent = async () => {
     if (editingId && currentEvent.type && currentEvent.title && currentEvent.description && currentEvent.approximateDate) {
+      setIsSaving(true)
+      setUploadError(null)
       try {
-        // Upload new files first if any
-        let attachmentsWithUrls = currentEvent.attachments || [];
-        
-        if (filesToUpload.length > 0) {
-          const uploadPromises = filesToUpload.map(async (file, index) => {
-            const attachment = currentEvent.attachments?.[index];
-            if (attachment) {
-              try {
-                const url = await uploadFile(file, userId, attachment.id);
-                return {
-                  ...attachment,
-                  url
-                };
-              } catch (error) {
-                console.error(`Error uploading file ${file.name}:`, error);
-                return attachment; // Keep attachment without URL if upload fails
-              }
-            }
-            return null;
-          });
-          
-          const uploadedAttachments = await Promise.all(uploadPromises);
-          attachmentsWithUrls = uploadedAttachments.filter(att => att !== null) as any[];
+        const result = await resolveAttachments(
+          currentEvent.attachments || [],
+          filesToUpload,
+          userId
+        )
+        applyResolvedAttachments(result)
+
+        if (result.failedNames.length > 0 || result.missingNames.length > 0) {
+          setUploadError(buildUploadError(result.failedNames, result.missingNames))
+          return
         }
         
         const updatedEvents = events.map(event => 
@@ -336,7 +495,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
             ? { 
                 ...event, 
                 ...currentEvent, 
-                attachments: attachmentsWithUrls,
+                attachments: savedAttachments(result.attachments),
                 companyDidRespond: companyDidRespond === true,
                 companyResponseDate: companyDidRespond === true ? companyResponseDate : "",
                 companyResponseDetails: companyDidRespond === true ? companyResponseDetails : ""
@@ -348,7 +507,9 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
         resetForm()
       } catch (error) {
         console.error("Error editing event:", error);
-        alert("Error editing event. Please try again.");
+        setUploadError("Could not save this event. Please try again.");
+      } finally {
+        setIsSaving(false)
       }
     }
   }
@@ -360,7 +521,12 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
   }
 
   const startEdit = (event: TimelineEvent) => {
-    setCurrentEvent(event)
+    setCurrentEvent({
+      ...event,
+      attachments: event.attachments || []
+    })
+    setFilesToUpload([])
+    setUploadError(null)
     setEditingId(event.id)
     setIsAdding(true)
     
@@ -388,31 +554,19 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
 
   const resetForm = () => {
     setCurrentEvent({
-      type: "",
-      title: "",
-      description: "",
-      approximateDate: "",
-      details: {},
-      attachments: [],
-      didComplain: false,
-      complaintTo: "",
-      complaintDate: "",
+      ...emptyCurrentEvent(),
       complaintId: ""
     })
     setFilesToUpload([])
+    setIsSaving(false)
+    setUploadError(null)
     setIsAdding(false)
     setEditingId(null)
     setUseExactDate(true)
     setShowComplaintQuestion(false)
     setIsCreatingNewComplaint(false)
     setSelectedComplaintId("")
-    setNewComplaint({
-      title: "",
-      description: "",
-      approximateDate: "",
-      complaintTo: "",
-      complaintDate: ""
-    })
+    setNewComplaint(emptyNewComplaint())
     setShowCompanyResponseQuestion(false)
     setCompanyDidRespond(null)
     setCompanyResponseDate("")
@@ -574,11 +728,20 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                 <div className="space-y-2">
                   <Label className="text-sm font-medium">Uploaded Files:</Label>
                   <div className="space-y-2">
-                    {currentEvent.attachments.map((file) => (
+                    {currentEvent.attachments.map((file) => {
+                      const isPending = filesToUpload.some((item) => item.attachmentId === file.id)
+                      const status = file.url
+                        ? "Uploaded"
+                        : isPending
+                          ? (uploadError ? "Upload failed" : "Ready to upload")
+                          : "Missing file"
+
+                      return (
                       <div key={file.id} className="flex items-center justify-between p-2 bg-muted rounded border border-border">
                         <div className="flex items-center space-x-2">
                           <span className="text-sm font-medium text-foreground">{file.name}</span>
                           <span className="text-xs text-muted-foreground">({formatFileSize(file.size)})</span>
+                          <span className={`text-xs ${file.url ? "text-muted-foreground" : "text-red-600"}`}>{status}</span>
                         </div>
                         <Button
                           type="button"
@@ -586,11 +749,13 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                           size="sm"
                           onClick={() => removeAttachment(file.id)}
                           className="text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
+                          disabled={isSaving}
                         >
                           Remove
                         </Button>
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -911,13 +1076,31 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
               </div>
             )}
 
+            {isSaving && (
+              <p className="text-sm text-muted-foreground">Uploading attachments and saving this event...</p>
+            )}
+
+            {uploadError && (
+              <div className="p-3 rounded-lg border border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800 space-y-3">
+                <p className="text-sm text-red-700 dark:text-red-300">{uploadError}</p>
+                <Button
+                  type="button"
+                  onClick={editingId ? handleEditEvent : handleAddEvent}
+                  disabled={isSaving}
+                >
+                  Retry upload
+                </Button>
+              </div>
+            )}
+
             <div className="flex gap-2">
               <Button 
                 onClick={editingId ? handleEditEvent : handleAddEvent}
+                disabled={isSaving}
               >
-                {editingId ? "Update Event" : "Add Event"}
+                {isSaving ? "Saving..." : editingId ? "Update Event" : "Add Event"}
               </Button>
-              <Button variant="outline" onClick={resetForm}>
+              <Button variant="outline" onClick={resetForm} disabled={isSaving}>
                 Cancel
               </Button>
             </div>
@@ -947,11 +1130,11 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                     <p className="text-sm text-muted-foreground">{event.description}</p>
                     
                     {/* Display attachments if any */}
-                    {event.attachments && event.attachments.length > 0 && (
+                    {savedAttachments(event.attachments).length > 0 && (
                       <div className="mt-2">
                         <p className="text-xs text-muted-foreground mb-1">Attachments:</p>
                         <div className="flex flex-wrap gap-1">
-                          {event.attachments.map((attachment) => (
+                          {savedAttachments(event.attachments).map((attachment) => (
                             <span
                               key={attachment.id}
                               className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-primary/10 text-primary"

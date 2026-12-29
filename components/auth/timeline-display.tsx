@@ -297,11 +297,11 @@ export const TimelineDisplay: React.FC<TimelineDisplayProps> = ({ timeline, onEd
                     )}
                     
                     {/* Display attachments if any */}
-                    {event.attachments && event.attachments.length > 0 && (
+                    {event.attachments && event.attachments.some((attachment) => Boolean(attachment.url)) && (
                       <div className="mb-2">
                         <p className="text-xs text-muted-foreground mb-1">📎 Attachments:</p>
                         <div className="flex flex-wrap gap-1">
-                          {event.attachments.map((attachment) => (
+                          {event.attachments.filter((attachment) => Boolean(attachment.url)).map((attachment) => (
                             <span
                               key={attachment.id}
                               className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-primary/10 text-primary"

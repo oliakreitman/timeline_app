@@ -25,5 +25,7 @@ export const db = getFirestore(app);
 
 // Initialize Firebase Storage and get a reference to the service
 export const storage = getStorage(app);
+storage.maxUploadRetryTime = 20000;
+storage.maxOperationRetryTime = 20000;
 
 export default app;

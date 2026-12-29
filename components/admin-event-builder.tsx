@@ -586,10 +586,10 @@ export function AdminEventBuilder({
                                 )}
                               </div>
                             )}
-                            {event.attachments && event.attachments.length > 0 && (
+                            {event.attachments && event.attachments.some((attachment) => Boolean(attachment.url)) && (
                               <div className="mt-2">
                                 <p className="text-xs text-gray-500">
-                                  {event.attachments.length} attachment(s)
+                                  {event.attachments.filter((attachment) => Boolean(attachment.url)).length} attachment(s)
                                 </p>
                               </div>
                             )}
@@ -640,13 +640,13 @@ export function AdminEventBuilder({
                   )}
                 </div>
               )}
-              {event.attachments && event.attachments.length > 0 && (
+              {event.attachments && event.attachments.some((attachment) => Boolean(attachment.url)) && (
                 <div className="mt-3 pt-3 border-t">
                   <p className="text-sm font-medium text-gray-700 mb-2">
-                    Attachments ({event.attachments.length})
+                    Attachments ({event.attachments.filter((attachment) => Boolean(attachment.url)).length})
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    {event.attachments.map((attachment) => (
+                    {event.attachments.filter((attachment) => Boolean(attachment.url)).map((attachment) => (
                       <a
                         key={attachment.id}
                         href={attachment.url}

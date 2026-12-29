@@ -227,7 +227,12 @@ export default function IntakeForm() {
             ...emptyEmployerInfo(),
             ...(submission.employerInfo || {}),
           })
-          const sortedEvents = sortTimelineEvents([...(submission.events || [])])
+          const sortedEvents = sortTimelineEvents(
+            [...(submission.events || [])].map((event) => ({
+              ...event,
+              attachments: (event.attachments || []).filter((attachment) => Boolean(attachment.url)),
+            }))
+          )
           setEvents(sortedEvents)
           setComplaints(submission.complaints || [])
 
@@ -247,7 +252,14 @@ export default function IntakeForm() {
 
           if (cachedContactInfo) setContactInfo(cachedContactInfo)
           if (cachedEmployerInfo) setEmployerInfo(cachedEmployerInfo)
-          if (cachedEvents) setEvents(cachedEvents)
+          if (cachedEvents) {
+            setEvents(
+              cachedEvents.map((event) => ({
+                ...event,
+                attachments: (event.attachments || []).filter((attachment) => Boolean(attachment.url)),
+              }))
+            )
+          }
           if (cachedComplaints) setComplaints(cachedComplaints)
           if (cachedStep) setCurrentStep(cachedStep)
         }
