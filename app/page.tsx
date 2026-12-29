@@ -159,6 +159,7 @@ export default function IntakeForm() {
   const [successIsUpdate, setSuccessIsUpdate] = useState(false)
   const [isEditingSubmittedTimeline, setIsEditingSubmittedTimeline] = useState(false)
   const skipDraftSaveRef = useRef(false)
+  const wasSignedInRef = useRef(false)
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const latestDraftRef = useRef({
     userId: "",
@@ -424,9 +425,11 @@ export default function IntakeForm() {
     }
 
     if (!user) {
+      wasSignedInRef.current = false
       setShowAuthDemo(true)
       FormCache.clear()
-    } else {
+    } else if (!wasSignedInRef.current) {
+      wasSignedInRef.current = true
       setShowAuthDemo(false)
     }
   }, [user, authLoading])

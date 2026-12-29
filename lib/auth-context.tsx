@@ -64,7 +64,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       
       if (user) {
         try {
-          const profile = await getUserProfile(user.uid);
+          let profile = await getUserProfile(user.uid);
+          for (let attempt = 0; !profile && attempt < 5; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            profile = await getUserProfile(user.uid);
+          }
           setUserProfile(profile);
         } catch (error) {
           console.error("Error fetching user profile:", error);
