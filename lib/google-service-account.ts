@@ -9,18 +9,41 @@ const TOKEN_SCOPE = [
 const base64Url = (value: string | Buffer): string =>
   Buffer.from(value).toString("base64url");
 
+const stripWrappingQuotes = (value: string): string => {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+};
+
+const getClientEmail = (): string | null => {
+  const raw = process.env.FIREBASE_CLIENT_EMAIL;
+  if (!raw) return null;
+  return stripWrappingQuotes(raw);
+};
+
 const getPrivateKey = (): string | null => {
   const raw = process.env.FIREBASE_PRIVATE_KEY;
   if (!raw) return null;
-  return raw.replace(/\\n/g, "\n");
+
+  let value = stripWrappingQuotes(raw);
+  if (value.startsWith("FIREBASE_PRIVATE_KEY=")) {
+    value = stripWrappingQuotes(value.slice("FIREBASE_PRIVATE_KEY=".length));
+  }
+
+  return value.replace(/\\n/g, "\n");
 };
 
 export const hasPasswordResetMailerCredentials = (): boolean => {
-  return Boolean(process.env.FIREBASE_CLIENT_EMAIL && getPrivateKey());
+  return Boolean(getClientEmail() && getPrivateKey());
 };
 
 export const getServiceAccountAccessToken = async (): Promise<string> => {
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const clientEmail = getClientEmail();
   const privateKey = getPrivateKey();
 
   if (!clientEmail || !privateKey) {
@@ -41,9 +64,14 @@ export const getServiceAccountAccessToken = async (): Promise<string> => {
     ),
   ].join(".");
 
-  const signer = createSign("RSA-SHA256");
-  signer.update(unsignedToken);
-  const jwt = `${unsignedToken}.${signer.sign(privateKey, "base64url")}`;
+  let jwt: string;
+  try {
+    const signer = createSign("RSA-SHA256");
+    signer.update(unsignedToken);
+    jwt = `${unsignedToken}.${signer.sign(privateKey, "base64url")}`;
+  } catch {
+    throw new Error("Unable to authorize the password reset mailer.");
+  }
 
   const response = await fetch(TOKEN_URL, {
     method: "POST",

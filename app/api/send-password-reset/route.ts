@@ -140,9 +140,21 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Error sending password reset email:", error);
+    const reason =
+      error instanceof Error && error.message.includes("authorize")
+        ? "authorize"
+        : error instanceof Error && error.message.includes("reset link")
+          ? "link"
+          : error instanceof Error && error.message.toLowerCase().includes("gmail")
+            ? "email"
+            : "unknown";
+    console.error("Error sending password reset email:", reason, error);
     return NextResponse.json(
-      { success: false, message: "Unable to send reset email. Please try again." },
+      {
+        success: false,
+        message: "Unable to send reset email. Please try again.",
+        reason,
+      },
       { status: 500 }
     );
   }
