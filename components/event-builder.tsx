@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -47,12 +47,6 @@ type PendingUpload = {
 
 type EventAttachment = NonNullable<TimelineEvent["attachments"]>[number]
 
-type ResolveAttachmentsResult = {
-  attachments: EventAttachment[]
-  failedNames: string[]
-  missingNames: string[]
-}
-
 const savedAttachments = (attachments?: TimelineEvent["attachments"]) =>
   (attachments || []).filter((attachment) => Boolean(attachment.url))
 
@@ -75,46 +69,10 @@ const buildUploadError = (failedNames: string[], missingNames: string[]) => {
   return parts.join(" ")
 }
 
-const resolveAttachments = async (
-  attachments: NonNullable<TimelineEvent["attachments"]>,
-  pendingUploads: PendingUpload[],
-  userId: string
-): Promise<ResolveAttachmentsResult> => {
-  const pendingById = new Map(pendingUploads.map((item) => [item.attachmentId, item.file]))
-  const failedNames: string[] = []
-  const missingNames: string[] = []
-
-  const resolved = await Promise.all(
-    attachments.map(async (attachment) => {
-      const file = pendingById.get(attachment.id)
-      if (!file) {
-        if (attachment.url) {
-          return attachment
-        }
-
-        missingNames.push(attachment.name)
-        return attachment
-      }
-
-      try {
-        const url = await uploadFile(file, userId, attachment.id)
-        return {
-          ...attachment,
-          url
-        }
-      } catch (error) {
-        console.error(`Error uploading file ${file.name}:`, error)
-        failedNames.push(file.name)
-        return attachment
-      }
-    })
-  )
-
-  return {
-    attachments: resolved,
-    failedNames,
-    missingNames
-  }
+type UploadResult = {
+  id: string
+  url: string | null
+  name: string
 }
 
 export function EventBuilder({ events, setEvents, complaints, setComplaints, userId, initialDraft, onDraftChange }: EventBuilderProps) {
@@ -135,12 +93,21 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
   
   // Store actual File objects for upload, keyed by attachment id
   const [filesToUpload, setFilesToUpload] = useState<PendingUpload[]>([])
+  const [uploadingIds, setUploadingIds] = useState<string[]>([])
   const [isSaving, setIsSaving] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(
     droppedUnsavedAttachments
       ? "Some attachments were not uploaded yet and need to be added again."
       : null
   )
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const [missingFieldLabels, setMissingFieldLabels] = useState<string[]>([])
+  const attachmentsRef = useRef<EventAttachment[]>(keptDraftAttachments)
+  const filesToUploadRef = useRef<PendingUpload[]>([])
+  const uploadingIdsRef = useRef<string[]>([])
+  const failedUploadNamesRef = useRef<string[]>([])
+  const uploadsInFlight = useRef(new Map<string, Promise<UploadResult>>())
+  const uploadSessionRef = useRef(0)
   
   // Complaint tracking state
   const [showComplaintQuestion, setShowComplaintQuestion] = useState(Boolean(initialDraft?.showComplaintQuestion))
@@ -241,18 +208,120 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
     return true;
   };
 
+  const syncUploadError = () => {
+    setUploadError(
+      failedUploadNamesRef.current.length > 0
+        ? buildUploadError(failedUploadNamesRef.current, [])
+        : null
+    )
+  }
+
+  const startAttachmentUpload = (item: PendingUpload) => {
+    const existing = uploadsInFlight.current.get(item.attachmentId)
+    if (existing) return existing
+
+    const session = uploadSessionRef.current
+    failedUploadNamesRef.current = failedUploadNamesRef.current.filter((name) => name !== item.file.name)
+    syncUploadError()
+    if (!uploadingIdsRef.current.includes(item.attachmentId)) {
+      uploadingIdsRef.current = [...uploadingIdsRef.current, item.attachmentId]
+      setUploadingIds(uploadingIdsRef.current)
+    }
+
+    const promise = uploadFile(item.file, userId, item.attachmentId)
+      .then((url) => ({ id: item.attachmentId, url, name: item.file.name }))
+      .catch((error) => {
+        console.error(`Error uploading file ${item.file.name}:`, error)
+        return { id: item.attachmentId, url: null, name: item.file.name }
+      })
+      .then((result) => {
+        if (session !== uploadSessionRef.current) {
+          return result
+        }
+
+        const stillAttached = attachmentsRef.current.some((attachment) => attachment.id === result.id)
+        if (!stillAttached) {
+          return result
+        }
+
+        if (result.url) {
+          attachmentsRef.current = attachmentsRef.current.map((attachment) =>
+            attachment.id === result.id ? { ...attachment, url: result.url! } : attachment
+          )
+          filesToUploadRef.current = filesToUploadRef.current.filter((entry) => entry.attachmentId !== result.id)
+          failedUploadNamesRef.current = failedUploadNamesRef.current.filter((name) => name !== result.name)
+          setCurrentEvent((prev) => ({
+            ...prev,
+            attachments: attachmentsRef.current
+          }))
+          setFilesToUpload(filesToUploadRef.current)
+        } else if (!failedUploadNamesRef.current.includes(result.name)) {
+          failedUploadNamesRef.current = [...failedUploadNamesRef.current, result.name]
+        }
+
+        syncUploadError()
+        return result
+      })
+      .finally(() => {
+        uploadsInFlight.current.delete(item.attachmentId)
+        if (session === uploadSessionRef.current) {
+          uploadingIdsRef.current = uploadingIdsRef.current.filter((id) => id !== item.attachmentId)
+          setUploadingIds(uploadingIdsRef.current)
+        }
+      })
+
+    uploadsInFlight.current.set(item.attachmentId, promise)
+    return promise
+  }
+
+  const retryFailedUploads = () => {
+    filesToUploadRef.current.forEach((item) => {
+      if (!uploadingIdsRef.current.includes(item.attachmentId)) {
+        void startAttachmentUpload(item)
+      }
+    })
+  }
+
+  useEffect(() => {
+    filesToUpload.forEach((item) => {
+      const alreadyUploaded = attachmentsRef.current.some(
+        (attachment) => attachment.id === item.attachmentId && Boolean(attachment.url)
+      )
+      const alreadyFailed = failedUploadNamesRef.current.includes(item.file.name)
+      const alreadyUploading = uploadingIdsRef.current.includes(item.attachmentId)
+
+      if (!alreadyUploaded && !alreadyFailed && !alreadyUploading) {
+        void startAttachmentUpload(item)
+      }
+    })
+  }, [filesToUpload])
+
+  const finishPendingUploads = async () => {
+    const pending = [...filesToUploadRef.current]
+    const results = await Promise.all(pending.map((item) => startAttachmentUpload(item)))
+    const urls = new Map(results.filter((result) => result.url).map((result) => [result.id, result.url!]))
+    const attachments = attachmentsRef.current.map((attachment) =>
+      urls.has(attachment.id) ? { ...attachment, url: urls.get(attachment.id) } : attachment
+    )
+    attachmentsRef.current = attachments
+    const failedNames = results.filter((result) => !result.url).map((result) => result.name)
+    const resultIds = new Set(results.map((result) => result.id))
+    const missingNames = attachments
+      .filter((attachment) => !attachment.url && !resultIds.has(attachment.id))
+      .map((attachment) => attachment.name)
+
+    return {
+      attachments,
+      failedNames,
+      missingNames
+    }
+  }
+
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
     if (!files) return;
 
-    const newAttachments: Array<{
-      id: string
-      name: string
-      type: string
-      size: number
-      url?: string
-    }> = [];
-    
+    const newAttachments: EventAttachment[] = [];
     const newFiles: PendingUpload[] = [];
 
     Array.from(files).forEach((file) => {
@@ -269,12 +338,16 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
     });
 
     if (newAttachments.length > 0) {
+      attachmentsRef.current = [...attachmentsRef.current, ...newAttachments]
+      filesToUploadRef.current = [...filesToUploadRef.current, ...newFiles]
       setCurrentEvent(prev => ({
         ...prev,
-        attachments: [...(prev.attachments || []), ...newAttachments]
+        attachments: attachmentsRef.current
       }));
-      setFilesToUpload(prev => [...prev, ...newFiles]);
-      setUploadError(null);
+      setFilesToUpload(filesToUploadRef.current);
+      newFiles.forEach((item) => {
+        void startAttachmentUpload(item)
+      })
     }
 
     // Reset the input
@@ -282,24 +355,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
   };
 
   const removeAttachment = (attachmentId: string) => {
+    const removed = attachmentsRef.current.find((attachment) => attachment.id === attachmentId)
+    attachmentsRef.current = attachmentsRef.current.filter((attachment) => attachment.id !== attachmentId)
+    filesToUploadRef.current = filesToUploadRef.current.filter((item) => item.attachmentId !== attachmentId)
+    if (removed) {
+      failedUploadNamesRef.current = failedUploadNamesRef.current.filter((name) => name !== removed.name)
+    }
     setCurrentEvent(prev => ({
       ...prev,
-      attachments: prev.attachments?.filter(att => att.id !== attachmentId) || []
+      attachments: attachmentsRef.current
     }));
-    setFilesToUpload(prev => prev.filter((item) => item.attachmentId !== attachmentId));
-  };
-
-  const applyResolvedAttachments = (result: ResolveAttachmentsResult) => {
-    setCurrentEvent(prev => ({
-      ...prev,
-      attachments: result.attachments
-    }))
-    setFilesToUpload(prev =>
-      prev.filter((item) => {
-        const attachment = result.attachments.find((entry) => entry.id === item.attachmentId)
-        return !attachment?.url
-      })
-    )
+    setFilesToUpload(filesToUploadRef.current);
+    syncUploadError()
   }
 
   const applyComplaintLink = (
@@ -410,27 +477,134 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
     }
   }
 
+  const clearFieldError = (key: string, label: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+    setMissingFieldLabels((prev) => prev.filter((item) => item !== label))
+  }
+
+  const clearFieldErrors = (fields: { key: string; label: string }[]) => {
+    const keys = new Set(fields.map((field) => field.key))
+    const labels = new Set(fields.map((field) => field.label))
+    setFieldErrors((prev) => {
+      const next = { ...prev }
+      keys.forEach((key) => {
+        delete next[key]
+      })
+      return next
+    })
+    setMissingFieldLabels((prev) => prev.filter((item) => !labels.has(item)))
+  }
+
+  const complaintFieldErrors = [
+    { key: "complaintTitle", label: "Complaint Title" },
+    { key: "complaintDescription", label: "Complaint Description" },
+    { key: "complaintTo", label: "Who did you complain to?" },
+    { key: "complaintDate", label: "When did you complain?" }
+  ]
+
+  const companyResponseFieldErrors = [
+    { key: "companyResponseDate", label: "Exact Response Date" },
+    { key: "companyResponseDate", label: "Approximate Response Date" },
+    { key: "companyResponseDetails", label: "What exactly did the company do?" }
+  ]
+
+  const getMissingRequiredFields = () => {
+    const missing: { key: string; label: string; inputId: string }[] = []
+
+    if (!currentEvent.type?.trim()) {
+      missing.push({ key: "type", label: "Event Type", inputId: "eventType" })
+    }
+    if (!currentEvent.title?.trim()) {
+      missing.push({ key: "title", label: "Event Title", inputId: "eventTitle" })
+    }
+    if (!currentEvent.description?.trim()) {
+      missing.push({ key: "description", label: "Description", inputId: "eventDescription" })
+    }
+    if (!currentEvent.approximateDate?.trim()) {
+      missing.push({
+        key: "date",
+        label: useExactDate ? "Exact Date" : "Approximate Date",
+        inputId: useExactDate ? "eventDate" : "eventApproxDate"
+      })
+    }
+
+    if (currentEvent.didComplain && isCreatingNewComplaint) {
+      if (!newComplaint.title?.trim()) {
+        missing.push({ key: "complaintTitle", label: "Complaint Title", inputId: "complaintTitle" })
+      }
+      if (!newComplaint.description?.trim()) {
+        missing.push({ key: "complaintDescription", label: "Complaint Description", inputId: "complaintDescription" })
+      }
+      if (!newComplaint.complaintTo?.trim()) {
+        missing.push({ key: "complaintTo", label: "Who did you complain to?", inputId: "complaintTo" })
+      }
+      if (!newComplaint.complaintDate?.trim()) {
+        missing.push({ key: "complaintDate", label: "When did you complain?", inputId: "complaintDate" })
+      }
+    }
+
+    if (currentEvent.didComplain && companyDidRespond === true) {
+      if (!companyResponseDate.trim()) {
+        missing.push({
+          key: "companyResponseDate",
+          label: useExactCompanyResponseDate ? "Exact Response Date" : "Approximate Response Date",
+          inputId: useExactCompanyResponseDate ? "companyResponseDate" : "companyResponseApproxDate"
+        })
+      }
+      if (!companyResponseDetails.trim()) {
+        missing.push({
+          key: "companyResponseDetails",
+          label: "What exactly did the company do?",
+          inputId: "companyResponseDetails"
+        })
+      }
+    }
+
+    return missing
+  }
+
+  const showMissingFieldErrors = (missing: { key: string; label: string; inputId: string }[]) => {
+    const errors: Record<string, string> = {}
+    missing.forEach((field) => {
+      errors[field.key] = `${field.label} is required`
+    })
+    setFieldErrors(errors)
+    setMissingFieldLabels(missing.map((field) => field.label))
+
+    requestAnimationFrame(() => {
+      const firstField = document.getElementById(missing[0].inputId)
+      firstField?.scrollIntoView({ behavior: "smooth", block: "center" })
+      if (firstField instanceof HTMLElement) {
+        firstField.focus()
+      }
+    })
+  }
+
+  const fieldClassName = (key: string) =>
+    fieldErrors[key] ? "border-red-500 dark:border-red-400" : ""
+
   const handleAddEvent = async () => {
-    console.log("handleAddEvent called", {
-      type: currentEvent.type,
-      title: currentEvent.title,
-      description: currentEvent.description,
-      approximateDate: currentEvent.approximateDate,
-      companyDidRespond,
-      companyResponseDate,
-      companyResponseDetails
-    });
-    
+    const missingFields = getMissingRequiredFields()
+    if (missingFields.length > 0) {
+      showMissingFieldErrors(missingFields)
+      return
+    }
+
+    setFieldErrors({})
+    setMissingFieldLabels([])
     if (currentEvent.type && currentEvent.title && currentEvent.description && currentEvent.approximateDate) {
       setIsSaving(true)
-      setUploadError(null)
       try {
-        const result = await resolveAttachments(
-          currentEvent.attachments || [],
-          filesToUpload,
-          userId
-        )
-        applyResolvedAttachments(result)
+        const result = await finishPendingUploads()
+        setCurrentEvent((prev) => ({
+          ...prev,
+          attachments: result.attachments
+        }))
 
         if (result.failedNames.length > 0 || result.missingNames.length > 0) {
           setUploadError(buildUploadError(result.failedNames, result.missingNames))
@@ -467,23 +641,26 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
       } finally {
         setIsSaving(false)
       }
-    } else {
-      console.log("Form validation failed - missing required fields");
-      alert("Please fill in all required fields: Event Type, Title, Description, and Date.");
     }
   }
 
   const handleEditEvent = async () => {
+    const missingFields = getMissingRequiredFields()
+    if (missingFields.length > 0) {
+      showMissingFieldErrors(missingFields)
+      return
+    }
+
+    setFieldErrors({})
+    setMissingFieldLabels([])
     if (editingId && currentEvent.type && currentEvent.title && currentEvent.description && currentEvent.approximateDate) {
       setIsSaving(true)
-      setUploadError(null)
       try {
-        const result = await resolveAttachments(
-          currentEvent.attachments || [],
-          filesToUpload,
-          userId
-        )
-        applyResolvedAttachments(result)
+        const result = await finishPendingUploads()
+        setCurrentEvent((prev) => ({
+          ...prev,
+          attachments: result.attachments
+        }))
 
         if (result.failedNames.length > 0 || result.missingNames.length > 0) {
           setUploadError(buildUploadError(result.failedNames, result.missingNames))
@@ -532,12 +709,21 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
   }
 
   const startEdit = (event: TimelineEvent) => {
+    uploadSessionRef.current += 1
+    uploadsInFlight.current.clear()
+    uploadingIdsRef.current = []
+    failedUploadNamesRef.current = []
+    attachmentsRef.current = event.attachments || []
+    filesToUploadRef.current = []
     setCurrentEvent({
       ...event,
       attachments: event.attachments || []
     })
     setFilesToUpload([])
+    setUploadingIds([])
     setUploadError(null)
+    setFieldErrors({})
+    setMissingFieldLabels([])
     setEditingId(event.id)
     setIsAdding(true)
     
@@ -567,13 +753,22 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
   }
 
   const resetForm = () => {
+    uploadSessionRef.current += 1
+    uploadsInFlight.current.clear()
+    uploadingIdsRef.current = []
+    failedUploadNamesRef.current = []
+    attachmentsRef.current = []
+    filesToUploadRef.current = []
     setCurrentEvent({
       ...emptyCurrentEvent(),
       complaintId: ""
     })
     setFilesToUpload([])
+    setUploadingIds([])
     setIsSaving(false)
     setUploadError(null)
+    setFieldErrors({})
+    setMissingFieldLabels([])
     setIsAdding(false)
     setEditingId(null)
     setUseExactDate(true)
@@ -610,14 +805,22 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
               <Select
                 id="eventType"
                 value={currentEvent.type || ""}
-                onChange={(e) => setCurrentEvent({ ...currentEvent, type: e.target.value })}
+                onChange={(e) => {
+                  setCurrentEvent({ ...currentEvent, type: e.target.value })
+                  if (e.target.value.trim()) clearFieldError("type", "Event Type")
+                }}
                 required
+                className={fieldClassName("type")}
+                aria-invalid={Boolean(fieldErrors.type)}
               >
                 <option value="">Select event type</option>
                 {eventTypes.map(type => (
                   <option key={type.value} value={type.value}>{type.label}</option>
                 ))}
               </Select>
+              {fieldErrors.type && (
+                <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.type}</p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -625,10 +828,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
               <Input
                 id="eventTitle"
                 value={currentEvent.title || ""}
-                onChange={(e) => setCurrentEvent({ ...currentEvent, title: e.target.value })}
+                onChange={(e) => {
+                  setCurrentEvent({ ...currentEvent, title: e.target.value })
+                  if (e.target.value.trim()) clearFieldError("title", "Event Title")
+                }}
                 placeholder="Brief title of the incident"
                 required
+                className={fieldClassName("title")}
+                aria-invalid={Boolean(fieldErrors.title)}
               />
+              {fieldErrors.title && (
+                <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.title}</p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -636,11 +847,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
               <Textarea
                 id="eventDescription"
                 value={currentEvent.description || ""}
-                onChange={(e) => setCurrentEvent({ ...currentEvent, description: e.target.value })}
+                onChange={(e) => {
+                  setCurrentEvent({ ...currentEvent, description: e.target.value })
+                  if (e.target.value.trim()) clearFieldError("description", "Description")
+                }}
                 placeholder="Detailed description of what happened..."
-                className="min-h-[100px]"
+                className={`min-h-[100px] ${fieldClassName("description")}`}
                 required
+                aria-invalid={Boolean(fieldErrors.description)}
               />
+              {fieldErrors.description && (
+                <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.description}</p>
+              )}
             </div>
 
             <div className="space-y-4">
@@ -655,6 +873,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                       onChange={() => {
                         setUseExactDate(true)
                         setCurrentEvent({ ...currentEvent, approximateDate: "" })
+                        clearFieldError("date", "Approximate Date")
                       }}
                       className="w-4 h-4 text-primary accent-primary"
                     />
@@ -668,6 +887,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                       onChange={() => {
                         setUseExactDate(false)
                         setCurrentEvent({ ...currentEvent, approximateDate: "" })
+                        clearFieldError("date", "Exact Date")
                       }}
                       className="w-4 h-4 text-primary accent-primary"
                     />
@@ -683,9 +903,17 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                     id="eventDate"
                     type="date"
                     value={currentEvent.approximateDate || ""}
-                    onChange={(e) => setCurrentEvent({ ...currentEvent, approximateDate: e.target.value })}
+                    onChange={(e) => {
+                      setCurrentEvent({ ...currentEvent, approximateDate: e.target.value })
+                      if (e.target.value.trim()) clearFieldError("date", "Exact Date")
+                    }}
                     required
+                    className={fieldClassName("date")}
+                    aria-invalid={Boolean(fieldErrors.date)}
                   />
+                  {fieldErrors.date && (
+                    <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.date}</p>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -694,10 +922,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                     id="eventApproxDate"
                     type="text"
                     value={currentEvent.approximateDate || ""}
-                    onChange={(e) => setCurrentEvent({ ...currentEvent, approximateDate: e.target.value })}
+                    onChange={(e) => {
+                      setCurrentEvent({ ...currentEvent, approximateDate: e.target.value })
+                      if (e.target.value.trim()) clearFieldError("date", "Approximate Date")
+                    }}
                     placeholder="e.g., 'Summer 2023', 'Early March 2024', 'Around Christmas 2022'"
                     required
+                    className={fieldClassName("date")}
+                    aria-invalid={Boolean(fieldErrors.date)}
                   />
+                  {fieldErrors.date && (
+                    <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.date}</p>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     Examples: "Summer 2023", "Early March 2024", "Around Christmas 2022", "Late 2023", "Beginning of this year"
                   </p>
@@ -740,22 +976,26 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
               {/* Display uploaded files */}
               {currentEvent.attachments && currentEvent.attachments.length > 0 && (
                 <div className="space-y-2">
-                  <Label className="text-sm font-medium">Uploaded Files:</Label>
+                  <Label className="text-sm font-medium">Attachments:</Label>
                   <div className="space-y-2">
                     {currentEvent.attachments.map((file) => {
+                      const isUploading = uploadingIds.includes(file.id)
                       const isPending = filesToUpload.some((item) => item.attachmentId === file.id)
+                      const hasFailed = Boolean(uploadError && isPending && !file.url && !isUploading)
                       const status = file.url
                         ? "Uploaded"
-                        : isPending
-                          ? (uploadError ? "Upload failed" : "Ready to upload")
-                          : "Missing file"
+                        : isUploading || (isPending && !hasFailed)
+                          ? "Uploading..."
+                          : isPending
+                            ? "Upload failed"
+                            : "Missing file"
 
                       return (
                       <div key={file.id} className="flex items-center justify-between p-2 bg-muted rounded border border-border">
                         <div className="flex items-center space-x-2">
                           <span className="text-sm font-medium text-foreground">{file.name}</span>
                           <span className="text-xs text-muted-foreground">({formatFileSize(file.size)})</span>
-                          <span className={`text-xs ${file.url ? "text-muted-foreground" : "text-red-600"}`}>{status}</span>
+                          <span className={`text-xs ${file.url || isUploading || (isPending && !hasFailed) ? "text-muted-foreground" : "text-red-600"}`}>{status}</span>
                         </div>
                         <Button
                           type="button"
@@ -807,6 +1047,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                       onChange={() => {
                         setCurrentEvent({ ...currentEvent, didComplain: false, complaintTo: "", complaintDate: "", complaintId: "" })
                         setShowComplaintQuestion(false)
+                        clearFieldErrors([...complaintFieldErrors, ...companyResponseFieldErrors])
                       }}
                       className="w-4 h-4 text-primary accent-primary"
                     />
@@ -827,6 +1068,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                             onChange={() => {
                               setIsCreatingNewComplaint(false)
                               setSelectedComplaintId("")
+                              clearFieldErrors(complaintFieldErrors)
                             }}
                             className="w-4 h-4 text-primary accent-primary"
                           />
@@ -896,21 +1138,36 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                           <Input
                             id="complaintTitle"
                             value={newComplaint.title || ""}
-                            onChange={(e) => setNewComplaint({ ...newComplaint, title: e.target.value })}
+                            onChange={(e) => {
+                              setNewComplaint({ ...newComplaint, title: e.target.value })
+                              if (e.target.value.trim()) clearFieldError("complaintTitle", "Complaint Title")
+                            }}
                             placeholder="e.g., 'Harassment Complaint to HR'"
                             required
+                            className={fieldClassName("complaintTitle")}
+                            aria-invalid={Boolean(fieldErrors.complaintTitle)}
                           />
+                          {fieldErrors.complaintTitle && (
+                            <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.complaintTitle}</p>
+                          )}
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="complaintDescription">Complaint Description *</Label>
                           <Textarea
                             id="complaintDescription"
                             value={newComplaint.description || ""}
-                            onChange={(e) => setNewComplaint({ ...newComplaint, description: e.target.value })}
+                            onChange={(e) => {
+                              setNewComplaint({ ...newComplaint, description: e.target.value })
+                              if (e.target.value.trim()) clearFieldError("complaintDescription", "Complaint Description")
+                            }}
                             placeholder="Describe what you complained about"
-                            className="min-h-[120px]"
+                            className={`min-h-[120px] ${fieldClassName("complaintDescription")}`}
                             required
+                            aria-invalid={Boolean(fieldErrors.complaintDescription)}
                           />
+                          {fieldErrors.complaintDescription && (
+                            <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.complaintDescription}</p>
+                          )}
                           <p className="text-xs text-muted-foreground">
                             <strong>Please include:</strong>
                             <br />• What you complained about specifically
@@ -926,10 +1183,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                             <Input
                               id="complaintTo"
                               value={newComplaint.complaintTo || ""}
-                              onChange={(e) => setNewComplaint({ ...newComplaint, complaintTo: e.target.value })}
+                              onChange={(e) => {
+                                setNewComplaint({ ...newComplaint, complaintTo: e.target.value })
+                                if (e.target.value.trim()) clearFieldError("complaintTo", "Who did you complain to?")
+                              }}
                               placeholder="e.g., 'HR Department', 'Manager Name'"
                               required
+                              className={fieldClassName("complaintTo")}
+                              aria-invalid={Boolean(fieldErrors.complaintTo)}
                             />
+                            {fieldErrors.complaintTo && (
+                              <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.complaintTo}</p>
+                            )}
                           </div>
                           <div className="space-y-2">
                             <Label htmlFor="complaintDate">When did you complain? *</Label>
@@ -937,9 +1202,17 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                               id="complaintDate"
                               type="date"
                               value={newComplaint.complaintDate || ""}
-                              onChange={(e) => setNewComplaint({ ...newComplaint, complaintDate: e.target.value })}
+                              onChange={(e) => {
+                                setNewComplaint({ ...newComplaint, complaintDate: e.target.value })
+                                if (e.target.value.trim()) clearFieldError("complaintDate", "When did you complain?")
+                              }}
                               required
+                              className={fieldClassName("complaintDate")}
+                              aria-invalid={Boolean(fieldErrors.complaintDate)}
                             />
+                            {fieldErrors.complaintDate && (
+                              <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.complaintDate}</p>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -995,6 +1268,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                           setShowCompanyResponseQuestion(false)
                           setCompanyResponseDate("")
                           setCompanyResponseDetails("")
+                          clearFieldErrors(companyResponseFieldErrors)
                         }}
                         className="w-4 h-4 text-primary accent-primary"
                       />
@@ -1016,6 +1290,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                                 onChange={() => {
                                   setUseExactCompanyResponseDate(true)
                                   setCompanyResponseDate("")
+                                  clearFieldError("companyResponseDate", "Approximate Response Date")
                                 }}
                                 className="w-4 h-4 text-primary accent-primary"
                               />
@@ -1029,6 +1304,7 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                                 onChange={() => {
                                   setUseExactCompanyResponseDate(false)
                                   setCompanyResponseDate("")
+                                  clearFieldError("companyResponseDate", "Exact Response Date")
                                 }}
                                 className="w-4 h-4 text-primary accent-primary"
                               />
@@ -1044,9 +1320,17 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                               id="companyResponseDate"
                               type="date"
                               value={companyResponseDate}
-                              onChange={(e) => setCompanyResponseDate(e.target.value)}
+                              onChange={(e) => {
+                                setCompanyResponseDate(e.target.value)
+                                if (e.target.value.trim()) clearFieldError("companyResponseDate", "Exact Response Date")
+                              }}
                               required={companyDidRespond === true}
+                              className={fieldClassName("companyResponseDate")}
+                              aria-invalid={Boolean(fieldErrors.companyResponseDate)}
                             />
+                            {fieldErrors.companyResponseDate && (
+                              <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.companyResponseDate}</p>
+                            )}
                           </div>
                         ) : (
                           <div className="space-y-2">
@@ -1055,10 +1339,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                               id="companyResponseApproxDate"
                               type="text"
                               value={companyResponseDate}
-                              onChange={(e) => setCompanyResponseDate(e.target.value)}
+                              onChange={(e) => {
+                                setCompanyResponseDate(e.target.value)
+                                if (e.target.value.trim()) clearFieldError("companyResponseDate", "Approximate Response Date")
+                              }}
                               placeholder="e.g., 'Summer 2023', 'Early March 2024', 'Around Christmas 2022'"
                               required={companyDidRespond === true}
+                              className={fieldClassName("companyResponseDate")}
+                              aria-invalid={Boolean(fieldErrors.companyResponseDate)}
                             />
+                            {fieldErrors.companyResponseDate && (
+                              <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.companyResponseDate}</p>
+                            )}
                             <p className="text-xs text-muted-foreground">
                               Examples: "Summer 2023", "Early March 2024", "Around Christmas 2022", "Late 2023", "Beginning of this year"
                             </p>
@@ -1070,11 +1362,18 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                           <Textarea
                             id="companyResponseDetails"
                             value={companyResponseDetails}
-                            onChange={(e) => setCompanyResponseDetails(e.target.value)}
+                            onChange={(e) => {
+                              setCompanyResponseDetails(e.target.value)
+                              if (e.target.value.trim()) clearFieldError("companyResponseDetails", "What exactly did the company do?")
+                            }}
                             placeholder="Describe what the company did in response to your complaint"
-                            className="min-h-[120px]"
+                            className={`min-h-[120px] ${fieldClassName("companyResponseDetails")}`}
                             required={companyDidRespond === true}
+                            aria-invalid={Boolean(fieldErrors.companyResponseDetails)}
                           />
+                          {fieldErrors.companyResponseDetails && (
+                            <p className="text-sm text-red-600 dark:text-red-400">{fieldErrors.companyResponseDetails}</p>
+                          )}
                           <p className="text-xs text-muted-foreground">
                             <strong>Please include:</strong>
                             <br />• What the company did specifically in response to your complaint
@@ -1099,11 +1398,24 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
                 <p className="text-sm text-red-700 dark:text-red-300">{uploadError}</p>
                 <Button
                   type="button"
-                  onClick={editingId ? handleEditEvent : handleAddEvent}
-                  disabled={isSaving}
+                  onClick={retryFailedUploads}
+                  disabled={isSaving || uploadingIds.length > 0}
                 >
                   Retry upload
                 </Button>
+              </div>
+            )}
+
+            {missingFieldLabels.length > 0 && (
+              <div className="p-3 rounded-lg border border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800">
+                <p className="text-sm font-medium text-red-700 dark:text-red-300">
+                  Please fill in the missing required fields:
+                </p>
+                <ul className="mt-2 list-disc pl-5 text-sm text-red-700 dark:text-red-300">
+                  {missingFieldLabels.map((label) => (
+                    <li key={label}>{label}</li>
+                  ))}
+                </ul>
               </div>
             )}
 

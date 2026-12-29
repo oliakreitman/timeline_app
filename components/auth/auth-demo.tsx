@@ -11,9 +11,10 @@ type AuthView = "signin" | "signup" | "profile";
 
 interface AuthDemoProps {
   onBackToApp?: () => void;
+  onEditTimeline?: () => void;
 }
 
-export const AuthDemo: React.FC<AuthDemoProps> = ({ onBackToApp }) => {
+export const AuthDemo: React.FC<AuthDemoProps> = ({ onBackToApp, onEditTimeline }) => {
   const [currentView, setCurrentView] = useState<AuthView>("signin");
   const { user, loading } = useAuth();
 
@@ -39,7 +40,7 @@ export const AuthDemo: React.FC<AuthDemoProps> = ({ onBackToApp }) => {
               </Button>
             </div>
           )}
-          <UserProfile onEditTimeline={onBackToApp} />
+          <UserProfile onEditTimeline={onEditTimeline || onBackToApp} />
         </div>
       </div>
     );

@@ -157,6 +157,7 @@ export default function IntakeForm() {
   const [showSuccessModal, setShowSuccessModal] = useState(false)
   const [successMessage, setSuccessMessage] = useState("")
   const [successIsUpdate, setSuccessIsUpdate] = useState(false)
+  const [isEditingSubmittedTimeline, setIsEditingSubmittedTimeline] = useState(false)
   const skipDraftSaveRef = useRef(false)
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const latestDraftRef = useRef({
@@ -191,6 +192,7 @@ export default function IntakeForm() {
     setDraftHydrated(false)
     setDraftLoadFailed(false)
     setDraftSaveState("idle")
+    setIsEditingSubmittedTimeline(false)
   }
 
   // Load existing timeline or account draft when user signs in
@@ -239,9 +241,11 @@ export default function IntakeForm() {
           if (submission.status === "draft") {
             setCurrentStep(submission.currentStep && submission.currentStep >= 1 && submission.currentStep <= 4 ? submission.currentStep : 1)
             setInProgressEvent(submission.inProgressEvent || null)
+            setIsEditingSubmittedTimeline(false)
           } else {
             setCurrentStep(1)
             setInProgressEvent(null)
+            setIsEditingSubmittedTimeline(true)
           }
         } else {
           const cachedContactInfo = FormCache.get<ContactInfo>(CACHE_KEYS.CONTACT_INFO, user.uid)
@@ -517,8 +521,17 @@ export default function IntakeForm() {
     }
   }
 
+  const startTimelineUpdate = () => {
+    setIsEditingSubmittedTimeline(true)
+    setCurrentStep(1)
+    setShowSuccessModal(false)
+  }
+
   const handlePrevious = () => {
     if (currentStep > 1) {
+      if (isSubmittedTimeline) {
+        setIsEditingSubmittedTimeline(true)
+      }
       setCurrentStep(currentStep - 1)
     }
   }
@@ -527,6 +540,13 @@ export default function IntakeForm() {
     if (!user) {
       alert("Please sign in to submit your timeline");
       return;
+    }
+
+    // A submitted timeline on the review page should open for edits first.
+    // Saving happens after the client changes something and returns to review.
+    if (isSubmittedTimeline && !isEditingSubmittedTimeline) {
+      startTimelineUpdate()
+      return
     }
 
     // Final validation before submission
@@ -584,6 +604,7 @@ export default function IntakeForm() {
         updatedAt: new Date().toISOString()
       });
       setInProgressEvent(null)
+      setIsEditingSubmittedTimeline(false)
 
       // Send email notification
       try {
@@ -652,7 +673,17 @@ export default function IntakeForm() {
 
   // Show authentication demo if user is not signed in or if showAuthDemo is true
   if (!user || showAuthDemo) {
-    return <AuthDemo onBackToApp={() => setShowAuthDemo(false)} />
+    return (
+      <AuthDemo
+        onBackToApp={() => setShowAuthDemo(false)}
+        onEditTimeline={() => {
+          setShowAuthDemo(false)
+          if (isSubmittedTimeline) {
+            startTimelineUpdate()
+          }
+        }}
+      />
+    )
   }
 
   return (
