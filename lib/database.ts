@@ -69,6 +69,20 @@ export interface Complaint {
   updatedAt: string;
 }
 
+export interface Witness {
+  id: string;
+  name: string;
+  relationship: string;
+  email: string;
+  emailUnknown: boolean;
+  phone: string;
+  phoneUnknown: boolean;
+  whatTheyKnow: string;
+  relatedEventIds: string[];
+  stillWorksThere: string;
+  emotionalImpact: string;
+}
+
 export interface ContactInfo {
   firstName: string;
   lastName: string;
@@ -138,6 +152,8 @@ export interface TimelineSubmission {
   employerInfo: EmployerInfo;
   events: TimelineSubmissionEvent[];
   complaints?: Complaint[];
+  witnesses?: Witness[];
+  noWitnesses?: boolean;
   submittedAt: string;
   updatedAt: string;
   status: 'draft' | 'submitted' | 'reviewed';
@@ -151,6 +167,8 @@ export interface TimelineDraftData {
   employerInfo: EmployerInfo;
   events: TimelineSubmissionEvent[];
   complaints?: Complaint[];
+  witnesses?: Witness[];
+  noWitnesses?: boolean;
   currentStep: number;
   inProgressEvent: InProgressEventDraft | null;
 }
@@ -448,6 +466,8 @@ export const saveTimelineDraft = async (draftData: TimelineDraftData): Promise<s
       employerInfo: draftData.employerInfo,
       events: draftData.events,
       complaints: draftData.complaints || [],
+      witnesses: draftData.witnesses || [],
+      noWitnesses: Boolean(draftData.noWitnesses),
       currentStep: draftData.currentStep,
       inProgressEvent: draftData.inProgressEvent,
       status: 'draft' as const,

@@ -1,7 +1,8 @@
 import { useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { ContactInfo, EmployerInfo, TimelineEvent, Complaint } from "@/app/page"
+import { ContactInfo, EmployerInfo, TimelineEvent, Complaint, Witness } from "@/app/page"
+import { WitnessList } from "@/components/witness-list"
 import { CalendarDays, Building2, User, FileText, GripVertical, ArrowUpDown, Clock } from "lucide-react"
 
 interface TimelineReviewProps {
@@ -10,9 +11,10 @@ interface TimelineReviewProps {
   events: TimelineEvent[]
   setEvents: (events: TimelineEvent[]) => void
   complaints: Complaint[]
+  witnesses?: Witness[]
 }
 
-export function TimelineReview({ contactInfo, employerInfo, events, setEvents, complaints }: TimelineReviewProps) {
+export function TimelineReview({ contactInfo, employerInfo, events, setEvents, complaints, witnesses = [] }: TimelineReviewProps) {
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null)
   const [draggedOver, setDraggedOver] = useState<number | null>(null)
   const [isChronological, setIsChronological] = useState(true)
@@ -473,6 +475,8 @@ export function TimelineReview({ contactInfo, employerInfo, events, setEvents, c
           )}
         </CardContent>
       </Card>
+
+      <WitnessList witnesses={witnesses} events={events} />
 
       <div className="bg-primary/10 p-4 rounded-lg border border-primary/20">
         <h4 className="font-semibold mb-2 text-foreground">Next Steps</h4>

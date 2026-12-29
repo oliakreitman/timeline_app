@@ -114,5 +114,7 @@ export const CACHE_KEYS = {
   EMPLOYER_INFO: 'employer_info',
   EVENTS: 'events',
   COMPLAINTS: 'complaints',
+  WITNESSES: 'witnesses',
+  NO_WITNESSES: 'no_witnesses',
   CURRENT_STEP: 'current_step'
 } as const;

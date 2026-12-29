@@ -25,6 +25,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { AdminEventBuilder } from "@/components/admin-event-builder";
+import { WitnessList } from "@/components/witness-list";
 
 export default function AdminUserDetail() {
   const { user, isAdmin, loading: authLoading } = useAuth();
@@ -77,7 +78,7 @@ export default function AdminUserDetail() {
       if (userSubmission) {
         setEditContactInfo(userSubmission.contactInfo);
         setEditEmployerInfo(userSubmission.employerInfo);
-        setEditEvents([...userSubmission.events]);
+        setEditEvents([...(userSubmission.events || [])]);
       }
     } catch (err: any) {
       setError(err.message || "Failed to load user data");
@@ -136,7 +137,7 @@ export default function AdminUserDetail() {
     if (submission) {
       setEditContactInfo(submission.contactInfo);
       setEditEmployerInfo(submission.employerInfo);
-      setEditEvents([...submission.events]);
+      setEditEvents([...(submission.events || [])]);
     }
     setIsEditing(false);
   };
@@ -523,19 +524,24 @@ export default function AdminUserDetail() {
             {/* Timeline Events */}
             <Card>
               <CardHeader>
-                <CardTitle>Timeline Events ({isEditing ? editEvents.length : submission.events.length})</CardTitle>
+                <CardTitle>Timeline Events ({isEditing ? editEvents.length : (submission.events || []).length})</CardTitle>
                 <CardDescription>
                   {isEditing ? "Add, edit, delete, or drag to reorder events" : "Chronological list of reported incidents"}
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <AdminEventBuilder
-                  events={isEditing ? editEvents : submission.events}
+                  events={isEditing ? editEvents : (submission.events || [])}
                   setEvents={setEditEvents}
                   isEditing={isEditing}
                 />
               </CardContent>
             </Card>
+
+            <WitnessList
+              witnesses={submission.witnesses}
+              events={isEditing ? editEvents : (submission.events || [])}
+            />
 
             {/* Complaints Section */}
             {submission.complaints && submission.complaints.length > 0 && (

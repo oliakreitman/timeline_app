@@ -4,6 +4,7 @@ import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Button } from "../ui/button";
 import { TimelineSubmission } from "../../lib/database";
+import { WitnessList } from "../witness-list";
 
 interface TimelineDisplayProps {
   timeline: TimelineSubmission;
@@ -47,7 +48,7 @@ export const TimelineDisplay: React.FC<TimelineDisplayProps> = ({ timeline, onEd
   })) || []
 
   // Convert company responses to timeline events
-  const companyResponseEvents = timeline.events
+  const companyResponseEvents = (timeline.events || [])
     .filter(event => event.companyDidRespond && event.companyResponseDate)
     .map(event => ({
       id: `company_response_${event.id}`,
@@ -66,8 +67,9 @@ export const TimelineDisplay: React.FC<TimelineDisplayProps> = ({ timeline, onEd
     }))
 
   // Merge events, complaint events, and company response events
-  const allEvents: (typeof timeline.events[0] | typeof complaintEvents[0] | typeof companyResponseEvents[0])[] = [
-    ...timeline.events, 
+  const timelineEvents = timeline.events || [];
+  const allEvents: (typeof timelineEvents[0] | typeof complaintEvents[0] | typeof companyResponseEvents[0])[] = [
+    ...timelineEvents, 
     ...complaintEvents, 
     ...companyResponseEvents
   ];
@@ -331,6 +333,8 @@ export const TimelineDisplay: React.FC<TimelineDisplayProps> = ({ timeline, onEd
           )}
         </CardContent>
       </Card>
+
+      <WitnessList witnesses={timeline.witnesses} events={timeline.events || []} />
     </div>
   );
 };

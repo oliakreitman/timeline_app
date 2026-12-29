@@ -7,6 +7,7 @@ import { Progress } from "@/components/ui/progress"
 import { ContactForm } from "@/components/contact-form"
 import { EmployerForm } from "@/components/employer-form"
 import { EventBuilder } from "@/components/event-builder"
+import { WitnessBuilder } from "@/components/witness-builder"
 import { TimelineReview } from "@/components/timeline-review"
 import { AuthDemo } from "@/components/auth/auth-demo"
 import { SuccessModal } from "@/components/ui/success-modal"
@@ -15,6 +16,7 @@ import { saveTimelineSubmission, saveTimelineDraft, getUserTimelineSubmission, T
 import { sortTimelineEvents } from "@/lib/utils"
 import { isUserAuthenticated } from "@/lib/auth"
 import { FormCache, CACHE_KEYS } from "@/lib/cache"
+import { Witness, normalizeWitnesses } from "@/lib/witnesses"
 import { Scale } from "lucide-react"
 import Image from "next/image"
 
@@ -77,6 +79,8 @@ export interface Complaint {
   updatedAt: string
 }
 
+export type { Witness }
+
 interface Step {
   id: number
   title: string
@@ -87,7 +91,8 @@ const steps: Step[] = [
   { id: 1, title: "Contact Information", description: "Your personal details" },
   { id: 2, title: "Employer Information", description: "Workplace details" },
   { id: 3, title: "Timeline Events", description: "Add workplace incidents" },
-  { id: 4, title: "Review & Submit" },
+  { id: 4, title: "Witnesses", description: "People who saw, heard, or know what happened" },
+  { id: 5, title: "Review & Submit" },
 ]
 
 const emptyContactInfo = (): ContactInfo => ({
@@ -118,6 +123,8 @@ const hasDraftContent = (
   employerInfo: EmployerInfo,
   events: TimelineEvent[],
   complaints: Complaint[],
+  witnesses: Witness[],
+  noWitnesses: boolean,
   currentStep: number,
   inProgressEvent: InProgressEventDraft | null
 ) => {
@@ -137,7 +144,7 @@ const hasDraftContent = (
     )
   )
 
-  return contactFilled || employerFilled || events.length > 0 || complaints.length > 0 || currentStep > 1 || inProgressFilled
+  return contactFilled || employerFilled || events.length > 0 || complaints.length > 0 || witnesses.length > 0 || noWitnesses || currentStep > 1 || inProgressFilled
 }
 
 export default function IntakeForm() {
@@ -148,6 +155,9 @@ export default function IntakeForm() {
   const [employerInfo, setEmployerInfo] = useState<EmployerInfo>(emptyEmployerInfo())
   const [events, setEvents] = useState<TimelineEvent[]>([])
   const [complaints, setComplaints] = useState<Complaint[]>([])
+  const [witnesses, setWitnesses] = useState<Witness[]>([])
+  const [noWitnesses, setNoWitnesses] = useState(false)
+  const [witnessFormOpen, setWitnessFormOpen] = useState(false)
   const [inProgressEvent, setInProgressEvent] = useState<InProgressEventDraft | null>(null)
   const [existingSubmission, setExistingSubmission] = useState<TimelineSubmission | null>(null)
   const [loading, setLoading] = useState(false)
@@ -170,6 +180,8 @@ export default function IntakeForm() {
     employerInfo: emptyEmployerInfo(),
     events: [] as TimelineEvent[],
     complaints: [] as Complaint[],
+    witnesses: [] as Witness[],
+    noWitnesses: false,
     currentStep: 1,
     inProgressEvent: null as InProgressEventDraft | null,
   })
@@ -188,6 +200,9 @@ export default function IntakeForm() {
     setEmployerInfo(emptyEmployerInfo())
     setEvents([])
     setComplaints([])
+    setWitnesses([])
+    setNoWitnesses(false)
+    setWitnessFormOpen(false)
     setInProgressEvent(null)
     setExistingSubmission(null)
     setDraftHydrated(false)
@@ -238,9 +253,12 @@ export default function IntakeForm() {
           )
           setEvents(sortedEvents)
           setComplaints(submission.complaints || [])
+          const loadedWitnesses = normalizeWitnesses(submission.witnesses)
+          setWitnesses(loadedWitnesses)
+          setNoWitnesses(Boolean(submission.noWitnesses) && loadedWitnesses.length === 0)
 
           if (submission.status === "draft") {
-            setCurrentStep(submission.currentStep && submission.currentStep >= 1 && submission.currentStep <= 4 ? submission.currentStep : 1)
+            setCurrentStep(submission.currentStep && submission.currentStep >= 1 && submission.currentStep <= 5 ? submission.currentStep : 1)
             setInProgressEvent(submission.inProgressEvent || null)
             setIsEditingSubmittedTimeline(false)
           } else {
@@ -253,6 +271,8 @@ export default function IntakeForm() {
           const cachedEmployerInfo = FormCache.get<EmployerInfo>(CACHE_KEYS.EMPLOYER_INFO, user.uid)
           const cachedEvents = FormCache.get<TimelineEvent[]>(CACHE_KEYS.EVENTS, user.uid)
           const cachedComplaints = FormCache.get<Complaint[]>(CACHE_KEYS.COMPLAINTS, user.uid)
+          const cachedWitnesses = FormCache.get<Witness[]>(CACHE_KEYS.WITNESSES, user.uid)
+          const cachedNoWitnesses = FormCache.get<boolean>(CACHE_KEYS.NO_WITNESSES, user.uid)
           const cachedStep = FormCache.get<number>(CACHE_KEYS.CURRENT_STEP, user.uid)
 
           if (cachedContactInfo) setContactInfo(cachedContactInfo)
@@ -266,7 +286,9 @@ export default function IntakeForm() {
             )
           }
           if (cachedComplaints) setComplaints(cachedComplaints)
-          if (cachedStep) setCurrentStep(cachedStep)
+          if (cachedWitnesses) setWitnesses(normalizeWitnesses(cachedWitnesses))
+          if (cachedNoWitnesses) setNoWitnesses(true)
+          if (cachedStep && cachedStep >= 1 && cachedStep <= 5) setCurrentStep(cachedStep)
         }
       } catch (error) {
         console.error("Error loading existing timeline:", error)
@@ -309,6 +331,18 @@ export default function IntakeForm() {
 
   useEffect(() => {
     if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.WITNESSES, witnesses, user.uid)
+    }
+  }, [witnesses, user, draftHydrated])
+
+  useEffect(() => {
+    if (user && draftHydrated) {
+      FormCache.set(CACHE_KEYS.NO_WITNESSES, noWitnesses, user.uid)
+    }
+  }, [noWitnesses, user, draftHydrated])
+
+  useEffect(() => {
+    if (user && draftHydrated) {
       FormCache.set(CACHE_KEYS.CURRENT_STEP, currentStep, user.uid)
     }
   }, [currentStep, user, draftHydrated])
@@ -319,7 +353,7 @@ export default function IntakeForm() {
       return
     }
 
-    if (!hasDraftContent(contactInfo, employerInfo, events, complaints, currentStep, inProgressEvent)) {
+    if (!hasDraftContent(contactInfo, employerInfo, events, complaints, witnesses, noWitnesses, currentStep, inProgressEvent)) {
       return
     }
 
@@ -336,6 +370,8 @@ export default function IntakeForm() {
           employerInfo,
           events,
           complaints,
+          witnesses,
+          noWitnesses,
           currentStep,
           inProgressEvent,
         })
@@ -350,6 +386,8 @@ export default function IntakeForm() {
             employerInfo,
             events,
             complaints,
+            witnesses,
+            noWitnesses,
             currentStep,
             inProgressEvent,
             status: "draft",
@@ -369,7 +407,7 @@ export default function IntakeForm() {
         clearTimeout(draftSaveTimerRef.current)
       }
     }
-  }, [user, draftHydrated, draftLoadFailed, isSubmittedTimeline, contactInfo, employerInfo, events, complaints, currentStep, inProgressEvent])
+  }, [user, draftHydrated, draftLoadFailed, isSubmittedTimeline, contactInfo, employerInfo, events, complaints, witnesses, noWitnesses, currentStep, inProgressEvent])
 
   latestDraftRef.current = {
     userId: user?.uid || "",
@@ -380,6 +418,8 @@ export default function IntakeForm() {
     employerInfo,
     events,
     complaints,
+    witnesses,
+    noWitnesses,
     currentStep,
     inProgressEvent,
   }
@@ -390,7 +430,7 @@ export default function IntakeForm() {
       if (!latest.userId || !latest.draftHydrated || latest.draftLoadFailed || latest.isSubmittedTimeline || skipDraftSaveRef.current) {
         return
       }
-      if (!hasDraftContent(latest.contactInfo, latest.employerInfo, latest.events, latest.complaints, latest.currentStep, latest.inProgressEvent)) {
+      if (!hasDraftContent(latest.contactInfo, latest.employerInfo, latest.events, latest.complaints, latest.witnesses, latest.noWitnesses, latest.currentStep, latest.inProgressEvent)) {
         return
       }
       void saveTimelineDraft({
@@ -399,6 +439,8 @@ export default function IntakeForm() {
         employerInfo: latest.employerInfo,
         events: latest.events,
         complaints: latest.complaints,
+        witnesses: latest.witnesses,
+        noWitnesses: latest.noWitnesses,
         currentStep: latest.currentStep,
         inProgressEvent: latest.inProgressEvent,
       })
@@ -517,6 +559,15 @@ export default function IntakeForm() {
         alert("Please add at least one timeline event before proceeding")
         return
       }
+    } else if (currentStep === 4) {
+      if (witnessFormOpen) {
+        alert("Please save or cancel the person you are adding before continuing")
+        return
+      }
+      if (witnesses.length === 0 && !noWitnesses) {
+        alert("Please add a witness, or choose \"I can't think of any witnesses\"")
+        return
+      }
     }
 
     if (currentStep < steps.length) {
@@ -571,6 +622,18 @@ export default function IntakeForm() {
       return;
     }
 
+    if (witnessFormOpen) {
+      alert("Please save or cancel the person you are adding before submitting");
+      setCurrentStep(4);
+      return;
+    }
+
+    if (witnesses.length === 0 && !noWitnesses) {
+      alert("Please add a witness, or choose \"I can't think of any witnesses\"");
+      setCurrentStep(4);
+      return;
+    }
+
     // Check if user's authentication is still valid
     const isAuthenticated = await isUserAuthenticated();
     if (!isAuthenticated) {
@@ -592,8 +655,10 @@ export default function IntakeForm() {
         employerInfo,
         events,
         complaints,
+        witnesses,
+        noWitnesses: witnesses.length === 0,
         status: 'submitted' as const,
-        currentStep: 4,
+        currentStep: 5,
         inProgressEvent: null
       };
 
@@ -795,12 +860,24 @@ export default function IntakeForm() {
             )}
 
             {currentStep === 4 && (
+              <WitnessBuilder
+                events={events}
+                witnesses={witnesses}
+                setWitnesses={setWitnesses}
+                noWitnesses={noWitnesses}
+                setNoWitnesses={setNoWitnesses}
+                onFormOpenChange={setWitnessFormOpen}
+              />
+            )}
+
+            {currentStep === 5 && (
               <TimelineReview
                 contactInfo={contactInfo}
                 employerInfo={employerInfo}
                 events={events}
                 setEvents={setEvents}
                 complaints={complaints}
+                witnesses={witnesses}
               />
             )}
 
