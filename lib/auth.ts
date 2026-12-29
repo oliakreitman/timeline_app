@@ -7,7 +7,10 @@ import {
   updateProfile,
   fetchSignInMethodsForEmail,
   getIdToken,
-  sendPasswordResetEmail
+  sendPasswordResetEmail,
+  verifyPasswordResetCode,
+  confirmPasswordReset,
+  ActionCodeSettings
 } from "firebase/auth";
 import { auth } from "./firebase";
 import { createUserProfile } from "./database";
@@ -162,12 +165,28 @@ export const getCurrentUser = (): User | null => {
   return auth.currentUser;
 };
 
+const getPasswordResetActionSettings = (): ActionCodeSettings => {
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://nickstimelineapp.com";
+  return {
+    url: `${origin}/reset-password`,
+    handleCodeInApp: true,
+  };
+};
+
 // Send password reset email
 export const resetPassword = async (email: string): Promise<void> => {
   try {
-    await sendPasswordResetEmail(auth, email);
+    await sendPasswordResetEmail(auth, email, getPasswordResetActionSettings());
   } catch (error: any) {
     // Re-throw error to be handled by the UI with user-friendly messages
     throw error;
   }
+};
+
+export const verifyResetCode = async (oobCode: string): Promise<string> => {
+  return verifyPasswordResetCode(auth, oobCode);
+};
+
+export const confirmReset = async (oobCode: string, newPassword: string): Promise<void> => {
+  await confirmPasswordReset(auth, oobCode, newPassword);
 };
