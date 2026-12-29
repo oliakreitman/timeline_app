@@ -10,9 +10,10 @@ import { useAuth } from "../../lib/auth-context";
 
 interface SignUpFormProps {
   onSignUpSuccess?: () => void;
+  onSwitchToSignIn?: () => void;
 }
 
-export const SignUpForm: React.FC<SignUpFormProps> = ({ onSignUpSuccess }) => {
+export const SignUpForm: React.FC<SignUpFormProps> = ({ onSignUpSuccess, onSwitchToSignIn }) => {
   const [formData, setFormData] = useState<SignUpData>({
     email: "",
     password: "",
@@ -213,9 +214,13 @@ export const SignUpForm: React.FC<SignUpFormProps> = ({ onSignUpSuccess }) => {
 
         <div className="mt-4 text-center text-sm text-muted-foreground">
           Already have an account?{" "}
-          <span className="text-primary hover:underline cursor-pointer font-medium">
+          <button
+            type="button"
+            onClick={onSwitchToSignIn}
+            className="text-primary hover:underline cursor-pointer font-medium"
+          >
             Sign in instead
-          </span>
+          </button>
         </div>
       </form>
     </Card>

@@ -8,7 +8,11 @@ import { Card } from "../ui/card";
 import { signIn, SignInData, resetPassword } from "../../lib/auth";
 import { useAuth } from "../../lib/auth-context";
 
-export const SignInForm: React.FC = () => {
+interface SignInFormProps {
+  onSwitchToSignUp?: () => void;
+}
+
+export const SignInForm: React.FC<SignInFormProps> = ({ onSwitchToSignUp }) => {
   const [formData, setFormData] = useState<SignInData>({
     email: "",
     password: ""
@@ -254,9 +258,13 @@ export const SignInForm: React.FC = () => {
         
         <div className="text-sm text-muted-foreground">
           Don't have an account?{" "}
-          <span className="text-primary hover:underline cursor-pointer font-medium">
+          <button
+            type="button"
+            onClick={onSwitchToSignUp}
+            className="text-primary hover:underline cursor-pointer font-medium"
+          >
             Sign up instead
-          </span>
+          </button>
         </div>
       </div>
     </Card>

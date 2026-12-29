@@ -69,9 +69,14 @@ export const AuthDemo: React.FC<AuthDemoProps> = ({ onBackToApp, onEditTimeline 
           </div>
         </div>
 
-        {currentView === "signin" && <SignInForm />}
+        {currentView === "signin" && (
+          <SignInForm onSwitchToSignUp={() => setCurrentView("signup")} />
+        )}
         {currentView === "signup" && (
-          <SignUpForm onSignUpSuccess={onBackToApp} />
+          <SignUpForm
+            onSignUpSuccess={onBackToApp}
+            onSwitchToSignIn={() => setCurrentView("signin")}
+          />
         )}
       </div>
     </div>
