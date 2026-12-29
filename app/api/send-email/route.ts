@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
     
     const mailOptions = {
       from: gmailUser,
-      to: gmailUser,
+      to: 'takeaction@kreitmanlaw.com',
       subject: `New Timeline Submission - ${userName || userEmail}`,
       html: emailContent,
     };
