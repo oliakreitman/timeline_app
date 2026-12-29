@@ -490,12 +490,23 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
           return
         }
         
+        const previousComplaintId = events.find(event => event.id === editingId)?.complaintId
+        const complaintLink = applyComplaintLink(
+          editingId,
+          currentEvent.approximateDate,
+          previousComplaintId
+        )
+
         const updatedEvents = events.map(event => 
           event.id === editingId 
             ? { 
                 ...event, 
                 ...currentEvent, 
                 attachments: savedAttachments(result.attachments),
+                didComplain: currentEvent.didComplain || false,
+                complaintId: complaintLink.complaintId,
+                complaintTo: complaintLink.complaintTo,
+                complaintDate: complaintLink.complaintDate,
                 companyDidRespond: companyDidRespond === true,
                 companyResponseDate: companyDidRespond === true ? companyResponseDate : "",
                 companyResponseDetails: companyDidRespond === true ? companyResponseDetails : ""
@@ -537,6 +548,9 @@ export function EventBuilder({ events, setEvents, complaints, setComplaints, use
     
     // Set complaint tracking state
     setShowComplaintQuestion(event.didComplain || false)
+    setIsCreatingNewComplaint(false)
+    setSelectedComplaintId(event.complaintId || "")
+    setNewComplaint(emptyNewComplaint())
     
     // Set company response state
     setCompanyDidRespond(event.companyDidRespond === true ? true : event.companyDidRespond === false ? false : null)
